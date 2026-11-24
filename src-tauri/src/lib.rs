@@ -1,3 +1,5 @@
+mod downloader;
+
 use serde::Serialize;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
@@ -38,12 +40,18 @@ fn get_system_metrics() -> SystemMemoryReport {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Carga variables desde .env en desarrollo local (no falla si no existe en producción)
+    let _ = dotenvy::dotenv();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![get_system_metrics])
+        .invoke_handler(tauri::generate_handler![
+            get_system_metrics,
+            downloader::commands::start_download
+        ])
         .run(tauri::generate_context!())
         .expect("Error al ejecutar la aplicación Tauri");
 }

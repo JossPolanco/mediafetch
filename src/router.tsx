@@ -1,5 +1,5 @@
 import { createHashRouter, RouterProvider } from "react-router-dom";
-import Home from "./features/home/Home";
+import Home from "./pages/home";
 
 export const router = createHashRouter([
 	{
