@@ -12,6 +12,7 @@ dist-ssr/
 .vite/
 .vite-temp/
 *.local
+.env
 
 # Logs
 logs/
