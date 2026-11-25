@@ -7,6 +7,7 @@ use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 
 use crate::downloader::models::{DownloadProgressEvent, DOWNLOAD_PROGRESS_EVENT};
+use crate::downloader::mp4_fix::repair_mp4_audio_header_in_place;
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -189,6 +190,18 @@ pub async fn stream_download_to_disk(
         // Limpia el archivo incompleto si la descarga falló
         let _ = tokio::fs::remove_file(dest_path).await;
         return Err(err);
+    }
+
+    // Si es un contenedor MP4, verifica y repara in-place el descriptor de audio AAC (`esds`)
+    // para garantizar compatibilidad en Windows Media Player, Android e iOS sin recodificar.
+    if dest_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+    {
+        if let Err(e) = repair_mp4_audio_header_in_place(dest_path).await {
+            eprintln!("[downloader] Advertencia al inspeccionar cabecera MP4: {e}");
+        }
     }
 
     println!(

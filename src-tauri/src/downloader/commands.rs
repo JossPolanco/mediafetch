@@ -8,7 +8,7 @@ use crate::downloader::filesystem::{
 };
 use crate::downloader::models::{DownloadProgressEvent, DOWNLOAD_PROGRESS_EVENT};
 
-const ALLOWED_FORMATS: &[&str] = &["mp3", "720", "1080", "MOV720", "MOV1080"];
+const ALLOWED_FORMATS: &[&str] = &["mp3", "720", "1080"];
 
 fn normalize_format(raw: &str) -> Option<&'static str> {
     let trimmed = raw.trim();
@@ -48,7 +48,7 @@ pub async fn start_download(
             return Err(emit_and_fail(
                 &app,
                 format!(
-                    "Formato no soportado: '{}'. Usa mp3, 720, 1080, MOV720 o MOV1080.",
+                    "Formato no soportado: '{}'. Usa mp3, 720 o 1080.",
                     format.trim()
                 ),
             ));
