@@ -29,6 +29,7 @@ lerna-debug.log*
 target/
 src-tauri/target/
 src-tauri/gen/schemas/
+src-tauri/gen/android/
 
 # ------------------------------------------
 # 4. SQLite Databases & WAL Files
