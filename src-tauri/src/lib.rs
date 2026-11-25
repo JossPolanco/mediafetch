@@ -50,6 +50,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_system_metrics,
+            downloader::commands::get_video_info,
             downloader::commands::start_download
         ])
         .run(tauri::generate_context!())

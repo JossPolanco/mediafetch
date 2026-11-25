@@ -1,5 +1,6 @@
 import { DOWNLOAD_PROGRESS_EVENT, type DownloadFormat, type DownloadProgressEvent, type DownloadState, } from "./types";
 import { useCallback, useEffect, useState } from "react";
+import { isValidYouTubeUrl } from "./youtubeUtils";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -13,21 +14,6 @@ const INITIAL_STATE: DownloadState = {
 	fileName: null,
 	error: null,
 };
-
-function isValidYouTubeUrl(rawUrl: string): boolean {
-	try {
-		const parsed = new URL(rawUrl.trim());
-		const host = parsed.hostname.toLowerCase();
-		return (
-			(parsed.protocol === "http:" || parsed.protocol === "https:") &&
-			(host === "youtu.be" ||
-				host === "youtube.com" ||
-				host.endsWith(".youtube.com"))
-		);
-	} catch {
-		return false;
-	}
-}
 
 export interface UseDownloaderReturn {
 	state: DownloadState;

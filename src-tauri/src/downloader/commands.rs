@@ -1,12 +1,30 @@
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::downloader::api::{
-    build_http_client, initiate_conversion, load_api_key, poll_conversion_progress,
+    build_http_client, fetch_video_metadata, initiate_conversion, load_api_key,
+    poll_conversion_progress,
 };
 use crate::downloader::filesystem::{
     extension_for_format, resolve_unique_path, sanitize_filename, stream_download_to_disk,
 };
-use crate::downloader::models::{DownloadProgressEvent, DOWNLOAD_PROGRESS_EVENT};
+use crate::downloader::models::{
+    DownloadProgressEvent, VideoMetadata, DOWNLOAD_PROGRESS_EVENT,
+};
+
+#[tauri::command]
+pub async fn get_video_info(
+    url: String,
+    video_id: Option<String>,
+) -> Result<VideoMetadata, String> {
+    let clean_url = url.trim();
+    if clean_url.is_empty()
+        || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
+    {
+        return Err("URL inválida".to_string());
+    }
+
+    fetch_video_metadata(clean_url, video_id.as_deref()).await
+}
 
 const ALLOWED_FORMATS: &[&str] = &["mp3", "720", "1080"];
 

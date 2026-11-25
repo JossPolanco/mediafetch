@@ -7,8 +7,112 @@ use tauri::{AppHandle, Emitter};
 use tokio::time::sleep;
 
 use crate::downloader::models::{
-    DownloadProgressEvent, ProgressResponse, StartConversionResponse, DOWNLOAD_PROGRESS_EVENT,
+    DownloadProgressEvent, ProgressResponse, StartConversionResponse, VideoMetadata,
+    DOWNLOAD_PROGRESS_EVENT,
 };
+
+const OEMBED_ENDPOINT: &str = "https://www.youtube.com/oembed";
+
+#[derive(Debug, serde::Deserialize)]
+struct OEmbedResponse {
+    title: Option<String>,
+    author_name: Option<String>,
+    thumbnail_url: Option<String>,
+}
+
+fn extract_duration_seconds_from_html(html: &str) -> Option<u64> {
+    let needle = "\"lengthSeconds\":\"";
+    let start = html.find(needle)? + needle.len();
+    let rest = &html[start..];
+    let end = rest.find('"')?;
+    let raw = &rest[..end];
+    let secs = raw.parse::<u64>().ok()?;
+    if secs > 0 { Some(secs) } else { None }
+}
+
+async fn fetch_duration_seconds(client: &Client, video_id: &str) -> Option<u64> {
+    let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
+    let response = client
+        .get(&watch_url)
+        .timeout(Duration::from_secs(4))
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        )
+        .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+        .send()
+        .await
+        .ok()?;
+
+    if !response.status().is_success() {
+        return None;
+    }
+
+    let html = response.text().await.ok()?;
+    extract_duration_seconds_from_html(&html)
+}
+
+/// Obtiene título, canal, miniatura y duración sin consumir cuota de RapidAPI.
+pub async fn fetch_video_metadata(
+    url: &str,
+    video_id: Option<&str>,
+) -> Result<VideoMetadata, String> {
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(7))
+        .build()
+        .map_err(|e| format!("No se pudo inicializar cliente HTTP: {e}"))?;
+
+    let oembed_fut = async {
+        let resp = client
+            .get(OEMBED_ENDPOINT)
+            .query(&[("url", url), ("format", "json")])
+            .send()
+            .await
+            .map_err(|e| format!("Error consultando metadatos: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("No se encontraron metadatos (HTTP {})", resp.status()));
+        }
+
+        resp.json::<OEmbedResponse>()
+            .await
+            .map_err(|e| format!("Error leyendo metadatos: {e}"))
+    };
+
+    let duration_fut = async {
+        match video_id {
+            Some(id) if !id.trim().is_empty() => fetch_duration_seconds(&client, id.trim()).await,
+            _ => None,
+        }
+    };
+
+    let (oembed_res, duration_seconds) = tokio::join!(oembed_fut, duration_fut);
+    let oembed = oembed_res?;
+
+    let title = oembed
+        .title
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| "El video no devolvió título.".to_string())?;
+
+    let channel = oembed
+        .author_name
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty());
+
+    let thumbnail_url = oembed
+        .thumbnail_url
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+
+    Ok(VideoMetadata {
+        title,
+        channel,
+        duration_seconds,
+        thumbnail_url,
+    })
+}
 
 pub const RAPID_API_HOST: &str = "youtube-info-download-api.p.rapidapi.com";
 const DOWNLOAD_ENDPOINT: &str = "https://youtube-info-download-api.p.rapidapi.com/ajax/download.php";
