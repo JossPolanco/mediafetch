@@ -97,7 +97,7 @@ impl DownloadProgressEvent {
     }
 }
 
-/// Respuesta flexible de `/api/download` para soportar variaciones de la API.
+/// Respuesta flexible de `/ajax/download.php` para soportar variaciones de la API.
 #[derive(Debug, Deserialize)]
 pub struct StartConversionResponse {
     pub id: Option<Value>,

@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -10,7 +11,7 @@ use crate::downloader::models::{
 };
 
 pub const RAPID_API_HOST: &str = "youtube-info-download-api.p.rapidapi.com";
-const DOWNLOAD_ENDPOINT: &str = "https://youtube-info-download-api.p.rapidapi.com/api/download";
+const DOWNLOAD_ENDPOINT: &str = "https://youtube-info-download-api.p.rapidapi.com/ajax/download.php";
 const PROGRESS_ENDPOINT: &str = "https://youtube-info-download-api.p.rapidapi.com/api/progress";
 
 const POLL_INTERVAL_MS: u64 = 2500;
@@ -28,10 +29,55 @@ pub struct ConversionReadyResult {
     pub title: Option<String>,
 }
 
+fn extract_http_error_detail(body_text: &str) -> String {
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(body_text) {
+        if let Some(msg) = json.get("message").and_then(serde_json::Value::as_str) {
+            let trimmed = msg.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        if let Some(err) = json.get("error").and_then(serde_json::Value::as_str) {
+            let trimmed = err.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+
+    let trimmed = body_text.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        trimmed.chars().take(200).collect()
+    }
+}
+
+/// Carga `.env` sobrescribiendo variables previas para que cambios en `.env` se reflejen al instante.
+fn load_dotenv_file() {
+    if let Ok(path) = dotenvy::dotenv_override() {
+        println!("[downloader] .env cargado desde: {}", path.display());
+        return;
+    }
+
+    let manifest_parent_env: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.env");
+    if manifest_parent_env.exists() {
+        if let Ok(()) = dotenvy::from_path_override(&manifest_parent_env) {
+            println!(
+                "[downloader] .env cargado desde CARGO_MANIFEST_DIR: {}",
+                manifest_parent_env.display()
+            );
+            return;
+        }
+    }
+
+    println!("[downloader] No se encontró archivo .env; usando variables de entorno del sistema.");
+}
+
 /// Lee la API Key desde variables de entorno (cargando `.env` si existe).
 /// Soporta `RAPID_API_KEY` y el alias `RAPPID_API_KEY`.
 pub fn load_api_key() -> Result<String, String> {
-    let _ = dotenvy::dotenv();
+    load_dotenv_file();
 
     let key = std::env::var("RAPID_API_KEY")
         .or_else(|_| std::env::var("RAPPID_API_KEY"))
@@ -46,6 +92,11 @@ pub fn load_api_key() -> Result<String, String> {
     }
 
     Ok(trimmed)
+}
+
+fn mask_api_key_preview(api_key: &str) -> String {
+    let prefix: String = api_key.chars().take(5).collect();
+    format!("{prefix}... (len={})", api_key.len())
 }
 
 pub fn build_http_client() -> Result<Client, String> {
@@ -78,15 +129,22 @@ pub async fn initiate_conversion(
 ) -> Result<ConversionStartResult, String> {
     let headers = build_rapidapi_headers(api_key)?;
 
-    println!(
-        "[downloader] Iniciando conversión -> endpoint: {DOWNLOAD_ENDPOINT}, format: {format}, url: {url}"
-    );
-
-    let response = client
+    let request = client
         .get(DOWNLOAD_ENDPOINT)
         .headers(headers)
         .query(&[("url", url), ("format", format)])
-        .send()
+        .build()
+        .map_err(|e| format!("Error construyendo la petición de descarga: {e}"))?;
+
+    println!(
+        "[downloader][DEBUG] GET {} | x-rapidapi-host: {} | x-rapidapi-key: {}",
+        request.url(),
+        RAPID_API_HOST,
+        mask_api_key_preview(api_key)
+    );
+
+    let response = client
+        .execute(request)
         .await
         .map_err(|e| format!("Error de red al iniciar conversión en RapidAPI: {e}"))?;
 
@@ -94,18 +152,25 @@ pub async fn initiate_conversion(
     let body_text = response
         .text()
         .await
-        .map_err(|e| format!("No se pudo leer la respuesta de /api/download: {e}"))?;
+        .map_err(|e| format!("No se pudo leer la respuesta de /ajax/download.php: {e}"))?;
 
-    println!("[downloader] Respuesta /api/download (HTTP {status}): {body_text}");
+    println!("[downloader] Respuesta /ajax/download.php (HTTP {status}): {body_text}");
 
     if !status.is_success() {
-        return Err(format!(
-            "RapidAPI respondió con error HTTP {status} al iniciar la conversión."
-        ));
+        let detail = extract_http_error_detail(&body_text);
+        return if detail.is_empty() {
+            Err(format!(
+                "RapidAPI respondió con error HTTP {status} al iniciar la conversión."
+            ))
+        } else {
+            Err(format!(
+                "RapidAPI respondió con error HTTP {status}: {detail}"
+            ))
+        };
     }
 
     let parsed: StartConversionResponse = serde_json::from_str(&body_text).map_err(|e| {
-        format!("No se pudo interpretar el JSON de /api/download: {e}. Respuesta: {body_text}")
+        format!("No se pudo interpretar el JSON de /ajax/download.php: {e}. Respuesta: {body_text}")
     })?;
 
     let id = parsed.extract_id().ok_or_else(|| {
@@ -131,11 +196,24 @@ pub async fn poll_conversion_progress(
     let headers = build_rapidapi_headers(api_key)?;
 
     for attempt in 1..=MAX_POLL_ATTEMPTS {
-        let response = client
+        let request = client
             .get(PROGRESS_ENDPOINT)
             .headers(headers.clone())
             .query(&[("id", job_id)])
-            .send()
+            .build()
+            .map_err(|e| format!("Error construyendo petición de progreso: {e}"))?;
+
+        if attempt == 1 {
+            println!(
+                "[downloader][DEBUG] GET {} | x-rapidapi-host: {} | x-rapidapi-key: {}",
+                request.url(),
+                RAPID_API_HOST,
+                mask_api_key_preview(api_key)
+            );
+        }
+
+        let response = client
+            .execute(request)
             .await
             .map_err(|e| format!("Error de red consultando progreso (intento {attempt}): {e}"))?;
 
@@ -143,20 +221,27 @@ pub async fn poll_conversion_progress(
         let body_text = response
             .text()
             .await
-            .map_err(|e| format!("Error leyendo respuesta de /api/progress: {e}"))?;
+            .map_err(|e| format!("Error leyendo respuesta de progreso: {e}"))?;
 
         println!(
             "[downloader] Polling #{attempt}/{MAX_POLL_ATTEMPTS} (HTTP {status}): {body_text}"
         );
 
         if !status.is_success() {
-            return Err(format!(
-                "RapidAPI respondió con HTTP {status} al consultar el progreso."
-            ));
+            let detail = extract_http_error_detail(&body_text);
+            return if detail.is_empty() {
+                Err(format!(
+                    "RapidAPI respondió con HTTP {status} al consultar el progreso."
+                ))
+            } else {
+                Err(format!(
+                    "RapidAPI respondió con HTTP {status} al consultar el progreso: {detail}"
+                ))
+            };
         }
 
         let parsed: ProgressResponse = serde_json::from_str(&body_text).map_err(|e| {
-            format!("No se pudo interpretar el JSON de /api/progress: {e}. Respuesta: {body_text}")
+            format!("No se pudo interpretar el JSON de progreso: {e}. Respuesta: {body_text}")
         })?;
 
         if parsed.is_failed() {

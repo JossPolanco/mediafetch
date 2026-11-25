@@ -17,8 +17,11 @@ const MAX_FILENAME_LEN: usize = 120;
 
 /// Determina la extensión final según el formato solicitado.
 pub fn extension_for_format(format: &str) -> &'static str {
-    if format.trim().eq_ignore_ascii_case("mp3") {
+    let trimmed = format.trim();
+    if trimmed.eq_ignore_ascii_case("mp3") {
         "mp3"
+    } else if trimmed.to_ascii_uppercase().starts_with("MOV") {
+        "mov"
     } else {
         "mp4"
     }
@@ -27,12 +30,14 @@ pub fn extension_for_format(format: &str) -> &'static str {
 /// Sanitiza un nombre de archivo para que sea seguro en Windows, Linux y Android.
 pub fn sanitize_filename(raw: &str) -> String {
     let trimmed = raw.trim();
-    // Elimina extensión .mp3 o .mp4 si el usuario ya la escribió manualmente
+    // Elimina extensión .mp3, .mp4 o .mov si el usuario ya la escribió manualmente
     let without_ext = trimmed
         .strip_suffix(".mp3")
         .or_else(|| trimmed.strip_suffix(".MP3"))
         .or_else(|| trimmed.strip_suffix(".mp4"))
         .or_else(|| trimmed.strip_suffix(".MP4"))
+        .or_else(|| trimmed.strip_suffix(".mov"))
+        .or_else(|| trimmed.strip_suffix(".MOV"))
         .unwrap_or(trimmed);
 
     let mut sanitized: String = without_ext

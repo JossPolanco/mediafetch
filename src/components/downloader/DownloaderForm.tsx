@@ -3,7 +3,7 @@ import { DownloadStatus } from "./DownloadStatus";
 import { FormatSelector } from "./FormatSelector";
 import { type FormEvent, useState } from "react";
 import { useDownloader } from "./useDownloader";
-import type { DownloadFormat } from "./types";
+import { FORMAT_OPTIONS, type DownloadFormat } from "./types";
 
 export function DownloaderForm() {
 	const [url, setUrl] = useState<string>("");
@@ -12,7 +12,10 @@ export function DownloaderForm() {
 
 	const { state, isBusy, startDownload, resetStatus } = useDownloader();
 
-	const extensionPreview = format === "mp3" ? ".mp3" : ".mp4";
+	const selectedOption =
+		FORMAT_OPTIONS.find((option) => option.value === format) ??
+		FORMAT_OPTIONS[0];
+	const extensionPreview = selectedOption.extension;
 
 	const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
@@ -140,7 +143,7 @@ export function DownloaderForm() {
 					) : (
 						<>
 							<Download className="h-5 w-5" />
-							Descargar {format === "mp3" ? "Audio MP3" : `Video ${format}p`}
+							Descargar {selectedOption.label}
 						</>
 					)}
 				</button>

@@ -8,7 +8,15 @@ use crate::downloader::filesystem::{
 };
 use crate::downloader::models::{DownloadProgressEvent, DOWNLOAD_PROGRESS_EVENT};
 
-const ALLOWED_FORMATS: &[&str] = &["mp3", "720", "1080"];
+const ALLOWED_FORMATS: &[&str] = &["mp3", "720", "1080", "MOV720", "MOV1080"];
+
+fn normalize_format(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    ALLOWED_FORMATS
+        .iter()
+        .copied()
+        .find(|allowed| allowed.eq_ignore_ascii_case(trimmed))
+}
 
 fn emit_and_fail(app: &AppHandle, err: String) -> String {
     eprintln!("[downloader] Error: {err}");
@@ -24,7 +32,6 @@ pub async fn start_download(
     custom_filename: Option<String>,
 ) -> Result<String, String> {
     let clean_url = url.trim().to_string();
-    let clean_format = format.trim().to_lowercase();
 
     if clean_url.is_empty()
         || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
@@ -35,12 +42,18 @@ pub async fn start_download(
         ));
     }
 
-    if !ALLOWED_FORMATS.contains(&clean_format.as_str()) {
-        return Err(emit_and_fail(
-            &app,
-            format!("Formato no soportado: '{clean_format}'. Usa mp3, 720 o 1080."),
-        ));
-    }
+    let clean_format = match normalize_format(&format) {
+        Some(valid) => valid,
+        None => {
+            return Err(emit_and_fail(
+                &app,
+                format!(
+                    "Formato no soportado: '{}'. Usa mp3, 720, 1080, MOV720 o MOV1080.",
+                    format.trim()
+                ),
+            ));
+        }
+    };
 
     let _ = app.emit(
         DOWNLOAD_PROGRESS_EVENT,
@@ -58,7 +71,7 @@ pub async fn start_download(
     };
 
     // Paso 1: Iniciar conversión en RapidAPI
-    let start_res = match initiate_conversion(&client, &api_key, &clean_url, &clean_format).await {
+    let start_res = match initiate_conversion(&client, &api_key, &clean_url, clean_format).await {
         Ok(res) => res,
         Err(e) => return Err(emit_and_fail(&app, e)),
     };
@@ -104,7 +117,7 @@ pub async fn start_download(
         .unwrap_or("youtube_download");
 
     let safe_base_name = sanitize_filename(raw_name);
-    let extension = extension_for_format(&clean_format);
+    let extension = extension_for_format(clean_format);
     let dest_path = resolve_unique_path(&download_dir, &safe_base_name, extension);
 
     let _ = app.emit(
