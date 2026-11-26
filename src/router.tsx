@@ -1,10 +1,26 @@
-import { createHashRouter, RouterProvider } from "react-router-dom";
-import Home from "./pages/home";
+import { createHashRouter, Navigate, RouterProvider } from "react-router-dom";
+import YoutubeDownloader from "./pages/youtube-downloader";
+import WebDownloader from "./pages/web-downloader";
+import { AppLayout } from "./components/layout";
 
 export const router = createHashRouter([
 	{
 		path: "/",
-		element: <Home />,
+		element: <AppLayout />,
+		children: [
+			{
+				index: true,
+				element: <YoutubeDownloader />,
+			},
+			{
+				path: "web",
+				element: <WebDownloader />,
+			},
+			{
+				path: "*",
+				element: <Navigate to="/" replace />,
+			},
+		],
 	},
 ]);
 
