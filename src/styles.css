@@ -90,6 +90,8 @@
 .app-canvas {
   background-color: var(--color-base-100);
   background-image: var(--app-ambient);
+  padding-top: max(1rem, env(safe-area-inset-top));
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
 }
 
 .surface-card {

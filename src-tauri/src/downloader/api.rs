@@ -178,24 +178,33 @@ fn load_dotenv_file() {
     println!("[downloader] No se encontró archivo .env; usando variables de entorno del sistema.");
 }
 
-/// Lee la API Key desde variables de entorno (cargando `.env` si existe).
-/// Soporta `RAPID_API_KEY` y el alias `RAPPID_API_KEY`.
+/// Lee la API Key desde variables de entorno (cargando `.env` si existe),
+/// y si no está disponible en tiempo de ejecución (por ejemplo en Android APK),
+/// usa la clave incrustada al compilar mediante `build.rs`.
 pub fn load_api_key() -> Result<String, String> {
     load_dotenv_file();
 
-    let key = std::env::var("RAPID_API_KEY")
+    let runtime_key = std::env::var("RAPID_API_KEY")
         .or_else(|_| std::env::var("RAPPID_API_KEY"))
-        .map_err(|_| {
-            "No se encontró la variable de entorno RAPID_API_KEY. Configúrala en tu archivo .env."
-                .to_string()
-        })?;
+        .ok()
+        .map(|k| k.trim().trim_matches('"').trim_matches('\'').to_string())
+        .filter(|k| !k.is_empty());
 
-    let trimmed = key.trim().trim_matches('"').to_string();
-    if trimmed.is_empty() {
-        return Err("La variable de entorno RAPID_API_KEY está vacía.".to_string());
+    if let Some(key) = runtime_key {
+        return Ok(key);
     }
 
-    Ok(trimmed)
+    if let Some(bundled) = option_env!("BUNDLED_RAPID_API_KEY") {
+        let trimmed = bundled.trim().trim_matches('"').trim_matches('\'');
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+
+    Err(
+        "No se encontró la variable de entorno RAPID_API_KEY. Configúrala en tu archivo .env antes de compilar."
+            .to_string(),
+    )
 }
 
 fn mask_api_key_preview(api_key: &str) -> String {

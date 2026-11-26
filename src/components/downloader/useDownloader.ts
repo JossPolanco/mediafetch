@@ -1,8 +1,34 @@
-import { DOWNLOAD_PROGRESS_EVENT, type DownloadFormat, type DownloadProgressEvent, type DownloadState, } from "./types";
+import {
+	DOWNLOAD_PROGRESS_EVENT,
+	type DownloadFormat,
+	type DownloadProgressEvent,
+	type DownloadState,
+} from "./types";
 import { useCallback, useEffect, useState } from "react";
-import { isValidYouTubeUrl } from "./youtubeUtils";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { isValidYouTubeUrl } from "./youtubeUtils";
+
+interface AndroidDownloadsBridge {
+	saveToPublicDownloads: (
+		sourcePath: string,
+		fileName: string,
+		mimeType: string,
+	) => string;
+}
+
+interface AndroidExportResult {
+	ok: boolean;
+	path?: string;
+	fileName?: string;
+	error?: string;
+}
+
+declare global {
+	interface Window {
+		AndroidDownloads?: AndroidDownloadsBridge;
+	}
+}
 
 const INITIAL_STATE: DownloadState = {
 	stage: "idle",
@@ -14,6 +40,11 @@ const INITIAL_STATE: DownloadState = {
 	fileName: null,
 	error: null,
 };
+
+function extractBasename(filePath: string): string {
+	const parts = filePath.split(/[\\/]/);
+	return parts[parts.length - 1] || "youtube_download";
+}
 
 export interface UseDownloaderReturn {
 	state: DownloadState;
@@ -32,10 +63,29 @@ export function useDownloader(): UseDownloaderReturn {
 	useEffect(() => {
 		let isMounted = true;
 		let unlistenFn: (() => void) | null = null;
+		const hasAndroidBridge =
+			typeof window !== "undefined" &&
+			typeof window.AndroidDownloads?.saveToPublicDownloads === "function";
 
 		listen<DownloadProgressEvent>(DOWNLOAD_PROGRESS_EVENT, (event) => {
 			if (!isMounted) return;
 			const payload = event.payload;
+
+			// En Android, el archivo primero termina en la carpeta privada y luego se mueve
+			// a /Almacenamiento interno/Download/. Mantenemos estado "downloading" hasta moverlo.
+			if (hasAndroidBridge && payload.stage === "completed") {
+				setState({
+					stage: "downloading",
+					message: "Guardando en Descargas...",
+					progress: 99,
+					downloadedBytes: payload.downloadedBytes,
+					totalBytes: payload.totalBytes,
+					filePath: null,
+					fileName: payload.fileName,
+					error: null,
+				});
+				return;
+			}
 
 			setState({
 				stage: payload.stage,
@@ -112,18 +162,38 @@ export function useDownloader(): UseDownloaderReturn {
 					customFilename: trimmedName.length > 0 ? trimmedName : null,
 				});
 
-				setState((prev) =>
-					prev.stage === "completed"
-						? prev
-						: {
-							...prev,
-							stage: "completed",
-							progress: 100,
-							filePath: savedPath,
-							message: "Descarga completada correctamente.",
-							error: null,
-						},
-				);
+				let finalPath = savedPath;
+				let finalName = extractBasename(savedPath);
+
+				// En Android, mover a la carpeta pública /Almacenamiento interno/Download/ vía MediaStore
+				const androidBridge =
+					typeof window !== "undefined" ? window.AndroidDownloads : undefined;
+				if (androidBridge?.saveToPublicDownloads) {
+					const mimeType = format === "mp3" ? "audio/mpeg" : "video/mp4";
+					const rawResult = androidBridge.saveToPublicDownloads(
+						savedPath,
+						finalName,
+						mimeType,
+					);
+					const parsed = JSON.parse(rawResult) as AndroidExportResult;
+					if (!parsed.ok || !parsed.path) {
+						throw new Error(
+							parsed.error || "No se pudo guardar en la carpeta Descargas.",
+						);
+					}
+					finalPath = parsed.path;
+					finalName = parsed.fileName ?? finalName;
+				}
+
+				setState((prev) => ({
+					...prev,
+					stage: "completed",
+					progress: 100,
+					filePath: finalPath,
+					fileName: finalName,
+					message: `Guardado en Descargas: ${finalName}`,
+					error: null,
+				}));
 			} catch (err: unknown) {
 				const errorMessage =
 					typeof err === "string"

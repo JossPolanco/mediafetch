@@ -13,7 +13,7 @@ export function ThemeToggle() {
 			aria-label={`Cambiar tema (actual: ${theme === "aurora" ? "Aurora" : "Dark"})`}
 			whileTap={{ scale: 0.97 }}
 			onClick={toggleTheme}
-			className="group relative inline-grid h-10 grid-cols-2 items-center rounded-full border border-base-300/90 bg-base-200 p-1 text-xs font-semibold shadow-2xs transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+			className="group relative inline-grid h-9 shrink-0 grid-cols-2 items-center rounded-full border border-base-300/90 bg-base-200 p-1 text-[11px] font-semibold shadow-2xs transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:h-10 sm:text-xs"
 		>
 			{/* GPU-composited sliding thumb (translateX only, zero layout reflow) */}
 			<m.span
@@ -30,7 +30,7 @@ export function ThemeToggle() {
 			/>
 
 			<span
-				className={`relative z-10 flex items-center justify-center gap-1.5 px-3 py-1.5 transition-colors duration-150 ${!isDark
+				className={`relative z-10 flex items-center justify-center gap-1 px-2.5 py-1 transition-colors duration-150 sm:gap-1.5 sm:px-3 sm:py-1.5 ${!isDark
 					? "text-primary-content"
 					: "text-base-content/65 group-hover:text-base-content"
 					}`}
@@ -40,7 +40,7 @@ export function ThemeToggle() {
 			</span>
 
 			<span
-				className={`relative z-10 flex items-center justify-center gap-1.5 px-3 py-1.5 transition-colors duration-150 ${isDark
+				className={`relative z-10 flex items-center justify-center gap-1 px-2.5 py-1 transition-colors duration-150 sm:gap-1.5 sm:px-3 sm:py-1.5 ${isDark
 					? "text-primary-content"
 					: "text-base-content/65 group-hover:text-base-content"
 					}`}
