@@ -29,6 +29,31 @@ cargo -V
 rustc -Vv
 ```
 
+### Desktop Sidecar Binaries (`yt-dlp` & `ffmpeg`)
+
+> **Note:** These binaries are **required only for Desktop builds** (Windows/Linux) and are not included in the repository. Android builds ignore them automatically.
+
+#### 1. Download `yt-dlp`
+* **Official Releases:** https://github.com/yt-dlp/yt-dlp/releases/latest
+* **Windows (64-bit):** Under **Assets**, download `yt-dlp.exe` (standalone executable).
+* **Linux (64-bit):** Under **Assets**, download `yt-dlp_linux` and grant execute permissions (`chmod +x yt-dlp_linux`).
+
+#### 2. Download `ffmpeg`
+* **Official Pre-built Releases:** https://github.com/BtbN/FFmpeg-Builds/releases/latest
+* **Windows (64-bit):** Under **Assets**, download `ffmpeg-master-latest-win64-gpl.zip`. Open the archive, navigate to `bin/`, and extract **only** `ffmpeg.exe` (`ffplay.exe` and `ffprobe.exe` are not needed).
+* **Linux (64-bit):** Under **Assets**, download `ffmpeg-master-latest-linux64-gpl.tar.xz` and extract the `ffmpeg` binary from `bin/` (ensure it is executable with `chmod +x ffmpeg`).
+
+#### 3. Rename and Place in `src-tauri/binaries/` (Required for Tauri v2)
+Tauri v2 requires sidecar binaries to include the OS **target triple** suffix so they can be bundled correctly:
+
+1. Create the `src-tauri/binaries/` directory if it does not exist.
+2. Move and rename both binaries according to your target platform:
+
+| Platform | `yt-dlp` Filename | `ffmpeg` Filename |
+| :--- | :--- | :--- |
+| **Windows (64-bit)** | `yt-dlp-x86_64-pc-windows-msvc.exe` | `ffmpeg-x86_64-pc-windows-msvc.exe` |
+| **Linux (64-bit)** | `yt-dlp-x86_64-unknown-linux-gnu` | `ffmpeg-x86_64-unknown-linux-gnu` |
+
 ---
 
 ## 🚀 Step-by-Step Setup and Execution

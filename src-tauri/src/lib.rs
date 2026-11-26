@@ -43,12 +43,26 @@ pub fn run() {
     // Carga variables desde .env en desarrollo local (no falla si no existe en producción)
     let _ = dotenvy::dotenv();
 
-    tauri::Builder::default()
+    #[allow(unused_mut)]
+    let mut builder = tauri::Builder::default()
         .manage(downloader::control::DownloadControl::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_shell::init());
+    }
+
+    #[cfg(mobile)]
+    {
+        // En móvil (Android/iOS) se omite `tauri-plugin-shell` y los sidecars nativos;
+        // las descargas continúan operando exclusivamente mediante RapidAPI.
+    }
+
+    builder
         .invoke_handler(tauri::generate_handler![
             get_system_metrics,
             downloader::commands::get_video_info,
