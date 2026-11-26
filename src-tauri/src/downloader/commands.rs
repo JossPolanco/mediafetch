@@ -10,6 +10,141 @@ use crate::downloader::filesystem::{
 use crate::downloader::models::{
     DownloadProgressEvent, VideoMetadata, DOWNLOAD_PROGRESS_EVENT,
 };
+use crate::downloader::web_api::{fetch_web_media, WebMediaInfo};
+
+#[tauri::command]
+pub async fn get_web_media_info(url: String) -> Result<WebMediaInfo, String> {
+    let clean_url = url.trim();
+    if clean_url.is_empty()
+        || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
+    {
+        return Err("Ingresa una URL válida (http:// o https://).".to_string());
+    }
+
+    let api_key = load_api_key()?;
+    let client = build_http_client()?;
+    fetch_web_media(&client, &api_key, clean_url).await
+}
+
+#[tauri::command]
+pub async fn start_web_download(
+    app: AppHandle,
+    url: String,
+    direct_url: Option<String>,
+    suggested_title: Option<String>,
+    extension: Option<String>,
+    custom_filename: Option<String>,
+) -> Result<String, String> {
+    let clean_url = url.trim().to_string();
+    if clean_url.is_empty()
+        || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
+    {
+        return Err(emit_and_fail(
+            &app,
+            "Ingresa una URL válida (debe iniciar con http:// o https://).".to_string(),
+        ));
+    }
+
+    let _ = app.emit(
+        DOWNLOAD_PROGRESS_EVENT,
+        DownloadProgressEvent::starting("Obteniendo enlace de descarga..."),
+    );
+
+    let client = match build_http_client() {
+        Ok(c) => c,
+        Err(e) => return Err(emit_and_fail(&app, e)),
+    };
+
+    let (resolved_download_url, resolved_title, resolved_ext) = match direct_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+    {
+        Some(cached_url) => (
+            cached_url.to_string(),
+            suggested_title.clone(),
+            extension
+                .as_deref()
+                .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+                .filter(|e| !e.is_empty())
+                .unwrap_or_else(|| "mp4".to_string()),
+        ),
+        None => {
+            let api_key = match load_api_key() {
+                Ok(k) => k,
+                Err(e) => return Err(emit_and_fail(&app, e)),
+            };
+
+            let info = match fetch_web_media(&client, &api_key, &clean_url).await {
+                Ok(i) => i,
+                Err(e) => return Err(emit_and_fail(&app, e)),
+            };
+
+            (info.download_url, Some(info.title), info.extension)
+        }
+    };
+
+    let download_dir = match app.path().download_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            return Err(emit_and_fail(
+                &app,
+                format!("No se pudo obtener la carpeta de Descargas del sistema: {e}"),
+            ));
+        }
+    };
+
+    if let Err(e) = tokio::fs::create_dir_all(&download_dir).await {
+        return Err(emit_and_fail(
+            &app,
+            format!("No se pudo preparar la carpeta de Descargas: {e}"),
+        ));
+    }
+
+    let raw_name = custom_filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(resolved_title.as_deref())
+        .unwrap_or("web_download");
+
+    let safe_base_name = sanitize_filename(raw_name);
+    let dest_path = resolve_unique_path(&download_dir, &safe_base_name, &resolved_ext);
+
+    let _ = app.emit(
+        DOWNLOAD_PROGRESS_EVENT,
+        DownloadProgressEvent::downloading(
+            "Descargando archivo en tu dispositivo...",
+            Some(0.0),
+            0,
+            None,
+        ),
+    );
+
+    let total_bytes =
+        match stream_download_to_disk(&app, &client, &resolved_download_url, &dest_path).await {
+            Ok(bytes) => bytes,
+            Err(e) => return Err(emit_and_fail(&app, e)),
+        };
+
+    let final_path = dest_path.to_string_lossy().to_string();
+    let final_name = dest_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| format!("{safe_base_name}.{resolved_ext}"));
+
+    let _ = app.emit(
+        DOWNLOAD_PROGRESS_EVENT,
+        DownloadProgressEvent::completed(
+            format!("Archivo guardado correctamente: {final_name}"),
+            final_path.clone(),
+            final_name,
+            total_bytes,
+        ),
+    );
+
+    Ok(final_path)
+}
 
 #[tauri::command]
 pub async fn get_video_info(

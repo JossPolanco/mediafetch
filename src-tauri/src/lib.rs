@@ -51,7 +51,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_system_metrics,
             downloader::commands::get_video_info,
-            downloader::commands::start_download
+            downloader::commands::start_download,
+            downloader::commands::get_web_media_info,
+            downloader::commands::start_web_download
         ])
         .run(tauri::generate_context!())
         .expect("Error al ejecutar la aplicación Tauri");

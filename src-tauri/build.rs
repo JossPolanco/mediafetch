@@ -11,8 +11,7 @@ fn parse_env_file_for_api_key(path: &Path) -> Option<String> {
         let Some((key, value)) = trimmed.split_once('=') else {
             continue;
         };
-        let key = key.trim();
-        if key == "RAPID_API_KEY" || key == "RAPPID_API_KEY" {
+        if key.trim() == "RAPID_YOUTUBE_DOWNLOADER_KEY" {
             let cleaned = value.trim().trim_matches('"').trim_matches('\'').trim();
             if !cleaned.is_empty() {
                 return Some(cleaned.to_string());
@@ -23,7 +22,7 @@ fn parse_env_file_for_api_key(path: &Path) -> Option<String> {
 }
 
 fn resolve_compile_time_api_key() -> Option<String> {
-    if let Ok(val) = std::env::var("RAPID_API_KEY").or_else(|_| std::env::var("RAPPID_API_KEY")) {
+    if let Ok(val) = std::env::var("RAPID_YOUTUBE_DOWNLOADER_KEY") {
         let cleaned = val.trim().trim_matches('"').trim_matches('\'').trim();
         if !cleaned.is_empty() {
             return Some(cleaned.to_string());
@@ -45,11 +44,10 @@ fn resolve_compile_time_api_key() -> Option<String> {
 fn main() {
     println!("cargo:rerun-if-changed=../.env");
     println!("cargo:rerun-if-changed=.env");
-    println!("cargo:rerun-if-env-changed=RAPID_API_KEY");
-    println!("cargo:rerun-if-env-changed=RAPPID_API_KEY");
+    println!("cargo:rerun-if-env-changed=RAPID_YOUTUBE_DOWNLOADER_KEY");
 
     if let Some(api_key) = resolve_compile_time_api_key() {
-        println!("cargo:rustc-env=BUNDLED_RAPID_API_KEY={api_key}");
+        println!("cargo:rustc-env=BUNDLED_RAPID_YOUTUBE_DOWNLOADER_KEY={api_key}");
     }
 
     tauri_build::build()

@@ -184,8 +184,7 @@ fn load_dotenv_file() {
 pub fn load_api_key() -> Result<String, String> {
     load_dotenv_file();
 
-    let runtime_key = std::env::var("RAPID_API_KEY")
-        .or_else(|_| std::env::var("RAPPID_API_KEY"))
+    let runtime_key = std::env::var("RAPID_YOUTUBE_DOWNLOADER_KEY")
         .ok()
         .map(|k| k.trim().trim_matches('"').trim_matches('\'').to_string())
         .filter(|k| !k.is_empty());
@@ -194,7 +193,7 @@ pub fn load_api_key() -> Result<String, String> {
         return Ok(key);
     }
 
-    if let Some(bundled) = option_env!("BUNDLED_RAPID_API_KEY") {
+    if let Some(bundled) = option_env!("BUNDLED_RAPID_YOUTUBE_DOWNLOADER_KEY") {
         let trimmed = bundled.trim().trim_matches('"').trim_matches('\'');
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
@@ -202,7 +201,7 @@ pub fn load_api_key() -> Result<String, String> {
     }
 
     Err(
-        "No se encontró la variable de entorno RAPID_API_KEY. Configúrala en tu archivo .env antes de compilar."
+        "No se encontró la variable de entorno RAPID_YOUTUBE_DOWNLOADER_KEY. Configúrala en tu archivo .env antes de compilar."
             .to_string(),
     )
 }
