@@ -1,16 +1,52 @@
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::downloader::api::{
     build_http_client, fetch_video_metadata, initiate_conversion, load_api_key,
     poll_conversion_progress,
 };
+use crate::downloader::control::{DownloadControl, DOWNLOAD_CANCELLED_ERR};
 use crate::downloader::filesystem::{
     extension_for_format, resolve_unique_path, sanitize_filename, stream_download_to_disk,
 };
 use crate::downloader::models::{
-    DownloadProgressEvent, VideoMetadata, DOWNLOAD_PROGRESS_EVENT,
+    DownloadProgressEvent, VideoMetadata, YouTubeSearchItem, DOWNLOAD_PROGRESS_EVENT,
 };
 use crate::downloader::web_api::{fetch_web_media, WebMediaInfo};
+use crate::downloader::youtube_search::search_youtube;
+
+#[tauri::command]
+pub fn cancel_download(control: State<'_, DownloadControl>) {
+    control.cancel();
+}
+
+#[tauri::command]
+pub fn pause_download(control: State<'_, DownloadControl>) {
+    control.pause();
+}
+
+#[tauri::command]
+pub fn resume_download(control: State<'_, DownloadControl>) {
+    control.resume();
+}
+
+fn handle_download_err(app: &AppHandle, err: String) -> String {
+    if err == DOWNLOAD_CANCELLED_ERR {
+        let _ = app.emit(
+            DOWNLOAD_PROGRESS_EVENT,
+            DownloadProgressEvent::cancelled("Descarga cancelada."),
+        );
+        return DOWNLOAD_CANCELLED_ERR.to_string();
+    }
+    emit_and_fail(app, err)
+}
+
+#[tauri::command]
+pub async fn search_youtube_videos(
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<YouTubeSearchItem>, String> {
+    search_youtube(&query, limit).await
+}
 
 #[tauri::command]
 pub async fn get_web_media_info(url: String) -> Result<WebMediaInfo, String> {
@@ -29,12 +65,14 @@ pub async fn get_web_media_info(url: String) -> Result<WebMediaInfo, String> {
 #[tauri::command]
 pub async fn start_web_download(
     app: AppHandle,
+    control: State<'_, DownloadControl>,
     url: String,
     direct_url: Option<String>,
     suggested_title: Option<String>,
     extension: Option<String>,
     custom_filename: Option<String>,
 ) -> Result<String, String> {
+    control.reset();
     let clean_url = url.trim().to_string();
     if clean_url.is_empty()
         || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
@@ -121,11 +159,19 @@ pub async fn start_web_download(
         ),
     );
 
-    let total_bytes =
-        match stream_download_to_disk(&app, &client, &resolved_download_url, &dest_path).await {
-            Ok(bytes) => bytes,
-            Err(e) => return Err(emit_and_fail(&app, e)),
-        };
+    let total_bytes = match stream_download_to_disk(
+        &app,
+        &client,
+        &resolved_download_url,
+        &dest_path,
+        None,
+        &control,
+    )
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(e) => return Err(handle_download_err(&app, e)),
+    };
 
     let final_path = dest_path.to_string_lossy().to_string();
     let final_name = dest_path
@@ -180,10 +226,12 @@ fn emit_and_fail(app: &AppHandle, err: String) -> String {
 #[tauri::command]
 pub async fn start_download(
     app: AppHandle,
+    control: State<'_, DownloadControl>,
     url: String,
     format: String,
     custom_filename: Option<String>,
 ) -> Result<String, String> {
+    control.reset();
     let clean_url = url.trim().to_string();
 
     if clean_url.is_empty()
@@ -224,9 +272,16 @@ pub async fn start_download(
     };
 
     // Paso 1: Iniciar conversión en RapidAPI
-    let start_res = match initiate_conversion(&client, &api_key, &clean_url, clean_format).await {
-        Ok(res) => res,
-        Err(e) => return Err(emit_and_fail(&app, e)),
+    let start_res = tokio::select! {
+        _ = control.wait_for_cancel() => {
+            return Err(handle_download_err(&app, DOWNLOAD_CANCELLED_ERR.to_string()));
+        }
+        res = initiate_conversion(&client, &api_key, &clean_url, clean_format) => {
+            match res {
+                Ok(r) => r,
+                Err(e) => return Err(emit_and_fail(&app, e)),
+            }
+        }
     };
 
     let _ = app.emit(
@@ -238,9 +293,9 @@ pub async fn start_download(
     );
 
     // Paso 2: Polling cada 2.5s hasta obtener download_url
-    let ready_res = match poll_conversion_progress(&app, &client, &api_key, &start_res.id).await {
+    let ready_res = match poll_conversion_progress(&app, &client, &api_key, &start_res.id, &control).await {
         Ok(res) => res,
-        Err(e) => return Err(emit_and_fail(&app, e)),
+        Err(e) => return Err(handle_download_err(&app, e)),
     };
 
     // Paso 3: Resolver carpeta de Descargas y nombre de archivo sanitizado
@@ -278,11 +333,19 @@ pub async fn start_download(
         DownloadProgressEvent::downloading("Descargando archivo en tu dispositivo...", Some(0.0), 0, None),
     );
 
-    let total_bytes =
-        match stream_download_to_disk(&app, &client, &ready_res.download_url, &dest_path).await {
-            Ok(bytes) => bytes,
-            Err(e) => return Err(emit_and_fail(&app, e)),
-        };
+    let total_bytes = match stream_download_to_disk(
+        &app,
+        &client,
+        &ready_res.download_url,
+        &dest_path,
+        None,
+        &control,
+    )
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(e) => return Err(handle_download_err(&app, e)),
+    };
 
     let final_path = dest_path.to_string_lossy().to_string();
     let final_name = dest_path

@@ -5,7 +5,9 @@ export type DownloadStage =
 	| "starting"
 	| "converting"
 	| "downloading"
+	| "paused"
 	| "completed"
+	| "cancelled"
 	| "error";
 
 export interface DownloadProgressEvent {

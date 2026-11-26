@@ -12,7 +12,15 @@ export function WebDownloaderForm() {
 	const [justPasted, setJustPasted] = useState<boolean>(false);
 	const [thumbFailed, setThumbFailed] = useState<boolean>(false);
 
-	const { state, isBusy, startDownload, resetStatus } = useWebDownloader();
+	const {
+		state,
+		isBusy,
+		startDownload,
+		cancelDownload,
+		pauseDownload,
+		resumeDownload,
+		resetStatus,
+	} = useWebDownloader();
 
 	const parsedUrl = useMemo(() => parseWebUrl(url), [url]);
 	const hasText = url.trim().length > 0;
@@ -373,7 +381,13 @@ export function WebDownloaderForm() {
 			</div>
 
 			{/* 3. Live Status & Progress */}
-			<DownloadStatus state={state} onDismiss={resetStatus} />
+			<DownloadStatus
+				state={state}
+				onDismiss={resetStatus}
+				onCancel={cancelDownload}
+				onPause={pauseDownload}
+				onResume={resumeDownload}
+			/>
 		</m.form>
 	);
 }

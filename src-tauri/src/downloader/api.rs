@@ -4,8 +4,8 @@ use std::time::Duration;
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::Client;
 use tauri::{AppHandle, Emitter};
-use tokio::time::sleep;
 
+use crate::downloader::control::{DownloadControl, DOWNLOAD_CANCELLED_ERR};
 use crate::downloader::models::{
     DownloadProgressEvent, ProgressResponse, StartConversionResponse, VideoMetadata,
     DOWNLOAD_PROGRESS_EVENT,
@@ -304,10 +304,15 @@ pub async fn poll_conversion_progress(
     client: &Client,
     api_key: &str,
     job_id: &str,
+    control: &DownloadControl,
 ) -> Result<ConversionReadyResult, String> {
     let headers = build_rapidapi_headers(api_key)?;
 
     for attempt in 1..=MAX_POLL_ATTEMPTS {
+        if control.is_cancelled() {
+            return Err(DOWNLOAD_CANCELLED_ERR.to_string());
+        }
+
         let request = client
             .get(PROGRESS_ENDPOINT)
             .headers(headers.clone())
@@ -324,10 +329,12 @@ pub async fn poll_conversion_progress(
             );
         }
 
-        let response = client
-            .execute(request)
-            .await
-            .map_err(|e| format!("Error de red consultando progreso (intento {attempt}): {e}"))?;
+        let response = tokio::select! {
+            _ = control.wait_for_cancel() => return Err(DOWNLOAD_CANCELLED_ERR.to_string()),
+            res = client.execute(request) => {
+                res.map_err(|e| format!("Error de red consultando progreso (intento {attempt}): {e}"))?
+            }
+        };
 
         let status = response.status();
         let body_text = response
@@ -394,7 +401,10 @@ pub async fn poll_conversion_progress(
             DownloadProgressEvent::converting(message, pct),
         );
 
-        sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
+        control
+            .sleep_or_cancel(Duration::from_millis(POLL_INTERVAL_MS))
+            .await
+            .map_err(ToString::to_string)?;
     }
 
     Err(format!(

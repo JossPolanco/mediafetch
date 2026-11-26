@@ -242,6 +242,15 @@ export function useWebDownloader() {
 							? err.message
 							: "Ocurrió un error inesperado durante la descarga.";
 
+				if (errorMessage === "__DOWNLOAD_CANCELLED__") {
+					setState({
+						...INITIAL_STATE,
+						stage: "cancelled",
+						message: "Descarga cancelada.",
+					});
+					return;
+				}
+
 				setState((prev) => ({
 					...prev,
 					stage: "error",
@@ -253,6 +262,30 @@ export function useWebDownloader() {
 		[],
 	);
 
+	const cancelDownload = useCallback(async () => {
+		try {
+			await invoke("cancel_download");
+		} catch (err) {
+			console.error("[web-downloader] Error al cancelar:", err);
+		}
+	}, []);
+
+	const pauseDownload = useCallback(async () => {
+		try {
+			await invoke("pause_download");
+		} catch (err) {
+			console.error("[web-downloader] Error al pausar:", err);
+		}
+	}, []);
+
+	const resumeDownload = useCallback(async () => {
+		try {
+			await invoke("resume_download");
+		} catch (err) {
+			console.error("[web-downloader] Error al reanudar:", err);
+		}
+	}, []);
+
 	const resetStatus = useCallback(() => {
 		setState(INITIAL_STATE);
 	}, []);
@@ -260,12 +293,16 @@ export function useWebDownloader() {
 	const isBusy =
 		state.stage === "starting" ||
 		state.stage === "converting" ||
-		state.stage === "downloading";
+		state.stage === "downloading" ||
+		state.stage === "paused";
 
 	return {
 		state,
 		isBusy,
 		startDownload,
+		cancelDownload,
+		pauseDownload,
+		resumeDownload,
 		resetStatus,
 	};
 }

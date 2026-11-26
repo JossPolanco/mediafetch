@@ -1,22 +1,56 @@
 export type YouTubeContentKind = "video" | "shorts" | "music" | "live";
 
+export type YouTubeInputMode = "empty" | "url" | "search";
+
 export interface ParsedYouTubeUrl {
 	isValid: boolean;
+	normalizedUrl: string | null;
 	videoId: string | null;
 	kind: YouTubeContentKind;
 	thumbnailUrl: string | null;
 }
 
 const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
+const URL_LIKE_REGEX =
+	/^(https?:\/\/|www\.|(?:m\.|music\.)?youtube\.com\/|youtu\.be\/|[a-z0-9-]+\.[a-z]{2,}\/\S+)/i;
+
+export function looksLikeUrl(raw: string): boolean {
+	const trimmed = raw.trim();
+	if (!trimmed || /\s/.test(trimmed)) {
+		return false;
+	}
+	return URL_LIKE_REGEX.test(trimmed);
+}
+
+export function detectYouTubeInputMode(raw: string): YouTubeInputMode {
+	const trimmed = raw.trim();
+	if (!trimmed) {
+		return "empty";
+	}
+	return looksLikeUrl(trimmed) ? "url" : "search";
+}
 
 export function parseYouTubeUrl(rawUrl: string): ParsedYouTubeUrl {
 	const trimmed = rawUrl.trim();
 	if (!trimmed) {
-		return { isValid: false, videoId: null, kind: "video", thumbnailUrl: null };
+		return {
+			isValid: false,
+			normalizedUrl: null,
+			videoId: null,
+			kind: "video",
+			thumbnailUrl: null,
+		};
 	}
 
+	const candidateUrl =
+		trimmed.startsWith("http://") || trimmed.startsWith("https://")
+			? trimmed
+			: looksLikeUrl(trimmed)
+				? `https://${trimmed}`
+				: trimmed;
+
 	try {
-		const parsed = new URL(trimmed);
+		const parsed = new URL(candidateUrl);
 		const host = parsed.hostname.toLowerCase();
 		const isProtocolOk =
 			parsed.protocol === "http:" || parsed.protocol === "https:";
@@ -28,6 +62,7 @@ export function parseYouTubeUrl(rawUrl: string): ParsedYouTubeUrl {
 		if (!isProtocolOk || !isYouTubeHost) {
 			return {
 				isValid: false,
+				normalizedUrl: null,
 				videoId: null,
 				kind: "video",
 				thumbnailUrl: null,
@@ -65,6 +100,7 @@ export function parseYouTubeUrl(rawUrl: string): ParsedYouTubeUrl {
 
 		return {
 			isValid: true,
+			normalizedUrl: parsed.toString(),
 			videoId,
 			kind,
 			thumbnailUrl: videoId
@@ -72,7 +108,13 @@ export function parseYouTubeUrl(rawUrl: string): ParsedYouTubeUrl {
 				: null,
 		};
 	} catch {
-		return { isValid: false, videoId: null, kind: "video", thumbnailUrl: null };
+		return {
+			isValid: false,
+			normalizedUrl: null,
+			videoId: null,
+			kind: "video",
+			thumbnailUrl: null,
+		};
 	}
 }
 

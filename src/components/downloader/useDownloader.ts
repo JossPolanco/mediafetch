@@ -54,6 +54,9 @@ export interface UseDownloaderReturn {
 		format: DownloadFormat,
 		customFilename?: string,
 	) => Promise<void>;
+	cancelDownload: () => Promise<void>;
+	pauseDownload: () => Promise<void>;
+	resumeDownload: () => Promise<void>;
 	resetStatus: () => void;
 }
 
@@ -202,6 +205,15 @@ export function useDownloader(): UseDownloaderReturn {
 							? err.message
 							: "Ocurrió un error inesperado durante la descarga.";
 
+				if (errorMessage === "__DOWNLOAD_CANCELLED__") {
+					setState({
+						...INITIAL_STATE,
+						stage: "cancelled",
+						message: "Descarga cancelada.",
+					});
+					return;
+				}
+
 				setState((prev) => ({
 					...prev,
 					stage: "error",
@@ -213,6 +225,30 @@ export function useDownloader(): UseDownloaderReturn {
 		[],
 	);
 
+	const cancelDownload = useCallback(async () => {
+		try {
+			await invoke("cancel_download");
+		} catch (err) {
+			console.error("[downloader] Error al cancelar:", err);
+		}
+	}, []);
+
+	const pauseDownload = useCallback(async () => {
+		try {
+			await invoke("pause_download");
+		} catch (err) {
+			console.error("[downloader] Error al pausar:", err);
+		}
+	}, []);
+
+	const resumeDownload = useCallback(async () => {
+		try {
+			await invoke("resume_download");
+		} catch (err) {
+			console.error("[downloader] Error al reanudar:", err);
+		}
+	}, []);
+
 	const resetStatus = useCallback(() => {
 		setState(INITIAL_STATE);
 	}, []);
@@ -220,12 +256,16 @@ export function useDownloader(): UseDownloaderReturn {
 	const isBusy =
 		state.stage === "starting" ||
 		state.stage === "converting" ||
-		state.stage === "downloading";
+		state.stage === "downloading" ||
+		state.stage === "paused";
 
 	return {
 		state,
 		isBusy,
 		startDownload,
+		cancelDownload,
+		pauseDownload,
+		resumeDownload,
 		resetStatus,
 	};
 }

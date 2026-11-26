@@ -1,6 +1,7 @@
 export { DownloaderForm } from "./DownloaderForm";
 export { DownloadStatus } from "./DownloadStatus";
 export { FormatSelector } from "./FormatSelector";
+export { YouTubeSearchResults } from "./YouTubeSearchResults";
 export { useDownloader } from "./useDownloader";
 export {
 	formatDuration,
@@ -8,10 +9,17 @@ export {
 	type VideoMetadata,
 } from "./useVideoMetadata";
 export {
+	useYouTubeSearch,
+	type YouTubeSearchItem,
+} from "./useYouTubeSearch";
+export {
+	detectYouTubeInputMode,
 	isValidYouTubeUrl,
+	looksLikeUrl,
 	parseYouTubeUrl,
 	type ParsedYouTubeUrl,
 	type YouTubeContentKind,
+	type YouTubeInputMode,
 } from "./youtubeUtils";
 export {
 	DOWNLOAD_PROGRESS_EVENT,

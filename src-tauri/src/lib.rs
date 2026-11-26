@@ -44,6 +44,7 @@ pub fn run() {
     let _ = dotenvy::dotenv();
 
     tauri::Builder::default()
+        .manage(downloader::control::DownloadControl::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_fs::init())
@@ -51,9 +52,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_system_metrics,
             downloader::commands::get_video_info,
+            downloader::commands::search_youtube_videos,
             downloader::commands::start_download,
             downloader::commands::get_web_media_info,
-            downloader::commands::start_web_download
+            downloader::commands::start_web_download,
+            downloader::commands::cancel_download,
+            downloader::commands::pause_download,
+            downloader::commands::resume_download
         ])
         .run(tauri::generate_context!())
         .expect("Error al ejecutar la aplicación Tauri");

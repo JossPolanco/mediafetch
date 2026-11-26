@@ -6,6 +6,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 
+use crate::downloader::control::{DownloadControl, DOWNLOAD_CANCELLED_ERR};
 use crate::downloader::models::{DownloadProgressEvent, DOWNLOAD_PROGRESS_EVENT};
 use crate::downloader::mp4_fix::repair_mp4_audio_header_in_place;
 
@@ -104,23 +105,103 @@ pub fn resolve_unique_path(dir: &Path, base_name: &str, ext: &str) -> PathBuf {
     ))
 }
 
-/// Paso 3: Descarga el archivo por streaming (chunks) directamente al disco.
+fn parse_content_length_header(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    if let Some(val) = headers
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        if val > 0 {
+            return Some(val);
+        }
+    }
+
+    // Soporta `Content-Range: bytes 0-0/12345678`
+    if let Some(range) = headers
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some((_, total_part)) = range.rsplit_once('/') {
+            if let Ok(total) = total_part.trim().parse::<u64>() {
+                if total > 0 {
+                    return Some(total);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Intenta descubrir el peso total del archivo mediante `HEAD` o `Range: bytes=0-0` (1 byte)
+/// cuando el servidor omite `Content-Length` en la petición `GET` principal.
+async fn probe_total_bytes(client: &Client, download_url: &str) -> Option<u64> {
+    if let Ok(head_resp) = client
+        .head(download_url)
+        .timeout(Duration::from_secs(3))
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+    {
+        if head_resp.status().is_success() {
+            if let Some(len) = head_resp
+                .content_length()
+                .filter(|&n| n > 0)
+                .or_else(|| parse_content_length_header(head_resp.headers()))
+            {
+                return Some(len);
+            }
+        }
+    }
+
+    if let Ok(range_resp) = client
+        .get(download_url)
+        .timeout(Duration::from_secs(3))
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .send()
+        .await
+    {
+        if range_resp.status().is_success() || range_resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            if let Some(total) = parse_content_length_header(range_resp.headers()) {
+                // Evitar tomar "1" como tamaño total si el servidor solo respondió Content-Length: 1 sin Content-Range
+                if total > 1 {
+                    return Some(total);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Paso 3: Descarga el archivo por streaming (chunks) directamente al disco con soporte de pausa y cancelación.
 pub async fn stream_download_to_disk(
     app: &AppHandle,
     client: &Client,
     download_url: &str,
     dest_path: &Path,
+    expected_total_bytes: Option<u64>,
+    control: &DownloadControl,
 ) -> Result<u64, String> {
+    if control.is_cancelled() {
+        return Err(DOWNLOAD_CANCELLED_ERR.to_string());
+    }
+
     println!(
         "[downloader] Descargando por streaming -> url: {download_url}, destino: {}",
         dest_path.display()
     );
 
-    let mut response = client
-        .get(download_url)
-        .send()
-        .await
-        .map_err(|e| format!("Error de red al descargar el archivo final: {e}"))?;
+    let mut response = tokio::select! {
+        _ = control.wait_for_cancel() => return Err(DOWNLOAD_CANCELLED_ERR.to_string()),
+        res = client
+            .get(download_url)
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .send() => {
+                res.map_err(|e| format!("Error de red al descargar el archivo final: {e}"))?
+            }
+    };
 
     let status = response.status();
     if !status.is_success() {
@@ -129,27 +210,112 @@ pub async fn stream_download_to_disk(
         ));
     }
 
-    let total_bytes = response.content_length();
+    let mut total_bytes = response
+        .content_length()
+        .filter(|&n| n > 0)
+        .or_else(|| parse_content_length_header(response.headers()))
+        .or_else(|| expected_total_bytes.filter(|&n| n > 0));
+
+    if total_bytes.is_none() {
+        total_bytes = tokio::select! {
+            _ = control.wait_for_cancel() => return Err(DOWNLOAD_CANCELLED_ERR.to_string()),
+            res = probe_total_bytes(client, download_url) => res,
+        };
+    }
+
+    if control.is_cancelled() {
+        return Err(DOWNLOAD_CANCELLED_ERR.to_string());
+    }
+
     let mut file = File::create(dest_path)
         .await
         .map_err(|e| format!("No se pudo crear el archivo en disco ({}): {e}", dest_path.display()))?;
 
     let mut downloaded_bytes: u64 = 0;
+    let started_at = Instant::now();
+    let mut total_paused = Duration::ZERO;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
 
+    if let Some(total) = total_bytes {
+        let _ = app.emit(
+            DOWNLOAD_PROGRESS_EVENT,
+            DownloadProgressEvent::downloading(
+                format!("Iniciando descarga ({:.1} MB)...", total as f64 / 1_048_576.0),
+                Some(0.0),
+                0,
+                Some(total),
+            ),
+        );
+    }
+
     let stream_result: Result<(), String> = async {
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| format!("Error leyendo stream de descarga: {e}"))?
-        {
+        loop {
+            if control.is_cancelled() {
+                return Err(DOWNLOAD_CANCELLED_ERR.to_string());
+            }
+
+            if control.is_paused() {
+                let pause_started = Instant::now();
+                let pct = total_bytes.map(|total| {
+                    if total == 0 {
+                        0.0
+                    } else {
+                        ((downloaded_bytes as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+                    }
+                });
+                let _ = app.emit(
+                    DOWNLOAD_PROGRESS_EVENT,
+                    DownloadProgressEvent::paused(
+                        "Descarga pausada",
+                        pct,
+                        downloaded_bytes,
+                        total_bytes,
+                    ),
+                );
+
+                control
+                    .wait_if_paused_or_cancelled()
+                    .await
+                    .map_err(ToString::to_string)?;
+
+                total_paused += pause_started.elapsed();
+                let _ = app.emit(
+                    DOWNLOAD_PROGRESS_EVENT,
+                    DownloadProgressEvent::downloading(
+                        "Reanudando descarga...",
+                        pct,
+                        downloaded_bytes,
+                        total_bytes,
+                    ),
+                );
+                last_emit = Instant::now() - Duration::from_secs(1);
+            }
+
+            let next_chunk = tokio::select! {
+                _ = control.wait_for_cancel() => return Err(DOWNLOAD_CANCELLED_ERR.to_string()),
+                chunk_res = response.chunk() => {
+                    chunk_res.map_err(|e| format!("Error leyendo stream de descarga: {e}"))?
+                }
+            };
+
+            let Some(chunk) = next_chunk else {
+                break;
+            };
+
             file.write_all(&chunk)
                 .await
                 .map_err(|e| format!("Error escribiendo en disco: {e}"))?;
 
             downloaded_bytes += chunk.len() as u64;
 
-            if last_emit.elapsed() >= Duration::from_millis(200) {
+            if last_emit.elapsed() >= Duration::from_millis(180) {
+                let active_elapsed = started_at
+                    .elapsed()
+                    .saturating_sub(total_paused)
+                    .as_secs_f64()
+                    .max(0.2);
+                let speed_mb_s = (downloaded_bytes as f64 / 1_048_576.0) / active_elapsed;
+
                 let pct = total_bytes.map(|total| {
                     if total == 0 {
                         0.0
@@ -158,15 +324,10 @@ pub async fn stream_download_to_disk(
                     }
                 });
 
-                let message = match (pct, total_bytes) {
-                    (Some(p), Some(total)) => format!(
-                        "Descargando archivo ({p:.0}% - {:.2} / {:.2} MB)...",
-                        downloaded_bytes as f64 / 1_048_576.0,
-                        total as f64 / 1_048_576.0
-                    ),
-                    _ => format!(
-                        "Descargando archivo ({:.2} MB)...",
-                        downloaded_bytes as f64 / 1_048_576.0
+                let message = match total_bytes {
+                    Some(_) => format!("Descargando a {speed_mb_s:.1} MB/s"),
+                    None => format!(
+                        "Descargando a {speed_mb_s:.1} MB/s · tamaño no reportado por el servidor"
                     ),
                 };
 
@@ -186,8 +347,10 @@ pub async fn stream_download_to_disk(
     }
     .await;
 
+    drop(file);
+
     if let Err(err) = stream_result {
-        // Limpia el archivo incompleto si la descarga falló
+        // Limpia el archivo incompleto si la descarga fue cancelada o falló
         let _ = tokio::fs::remove_file(dest_path).await;
         return Err(err);
     }

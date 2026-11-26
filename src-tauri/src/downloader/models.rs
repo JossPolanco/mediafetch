@@ -14,11 +14,24 @@ pub struct VideoMetadata {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct YouTubeSearchItem {
+    pub video_id: String,
+    pub url: String,
+    pub title: String,
+    pub channel: Option<String>,
+    pub duration_text: Option<String>,
+    pub thumbnail_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum DownloadStage {
     Starting,
     Converting,
     Downloading,
+    Paused,
     Completed,
+    Cancelled,
     Error,
 }
 
@@ -71,6 +84,35 @@ impl DownloadProgressEvent {
             progress,
             downloaded_bytes: Some(downloaded_bytes),
             total_bytes,
+            file_path: None,
+            file_name: None,
+        }
+    }
+
+    pub fn paused(
+        message: impl Into<String>,
+        progress: Option<f64>,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    ) -> Self {
+        Self {
+            stage: DownloadStage::Paused,
+            message: message.into(),
+            progress,
+            downloaded_bytes: Some(downloaded_bytes),
+            total_bytes,
+            file_path: None,
+            file_name: None,
+        }
+    }
+
+    pub fn cancelled(message: impl Into<String>) -> Self {
+        Self {
+            stage: DownloadStage::Cancelled,
+            message: message.into(),
+            progress: None,
+            downloaded_bytes: None,
+            total_bytes: None,
             file_path: None,
             file_name: None,
         }
