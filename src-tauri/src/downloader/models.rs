@@ -148,7 +148,7 @@ impl DownloadProgressEvent {
     }
 }
 
-/// Respuesta flexible de `/ajax/download.php` para soportar variaciones de la API.
+/// FLEXIBLE RESPONSE FROM /AJAX/DOWNLOAD.PHP TO HANDLE DIFFERENT RAPIDAPI FORMATS.
 #[derive(Debug, Deserialize)]
 pub struct StartConversionResponse {
     pub id: Option<Value>,
@@ -208,7 +208,7 @@ impl StartConversionResponse {
     }
 }
 
-/// Respuesta flexible de `/api/progress?id={id}`.
+/// FLEXIBLE RESPONSE FROM /API/PROGRESS?ID={ID}.
 #[derive(Debug, Deserialize)]
 pub struct ProgressResponse {
     pub success: Option<Value>,
@@ -232,8 +232,8 @@ impl ProgressResponse {
             .map(ToString::to_string)
     }
 
-    /// Normaliza el progreso reportado por la API a un porcentaje 0.0..=100.0.
-    /// Muchas APIs de RapidAPI reportan `progress` en escala 0..=1000.
+    /// CONVERTS THE API PROGRESS VALUE INTO A PERCENTAGE FROM 0 TO 100.
+    /// MANY RAPIDAPI SERVICES REPORT PROGRESS ON A 0 TO 1000 SCALE.
     pub fn normalized_progress(&self) -> Option<f64> {
         let raw = match &self.progress {
             Some(Value::Number(n)) => n.as_f64()?,

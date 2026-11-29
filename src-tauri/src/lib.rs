@@ -3,7 +3,7 @@ mod downloader;
 use serde::Serialize;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
-/// DTO serializable que enviaremos a React con el desglose real de RAM
+/// DATA STRUCTURE SENT TO REACT WITH REAL RAM USAGE DETAILS
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SystemMemoryReport {
@@ -12,8 +12,8 @@ struct SystemMemoryReport {
     used_system_ram_mb: u64,
 }
 
-/// Comando invocable desde React: `invoke('get_system_metrics')`
-/// Lee directamente del kernel de Windows el consumo de RAM del proceso actual.
+/// COMMAND CALLED FROM REACT: INVOKE('GET_SYSTEM_METRICS')
+/// READS THE CURRENT PROCESS RAM USAGE DIRECTLY FROM THE OPERATING SYSTEM.
 #[tauri::command]
 fn get_system_metrics() -> SystemMemoryReport {
     let mut sys = System::new().expect("Failed to initialize system info");
@@ -40,7 +40,7 @@ fn get_system_metrics() -> SystemMemoryReport {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Carga variables desde .env en desarrollo local (no falla si no existe en producción)
+    // LOAD ENVIRONMENT VARIABLES FROM .ENV IN LOCAL DEVELOPMENT (DOES NOT FAIL IF MISSING IN PRODUCTION)
     let _ = dotenvy::dotenv();
 
     #[allow(unused_mut)]
@@ -58,8 +58,8 @@ pub fn run() {
 
     #[cfg(mobile)]
     {
-        // En móvil (Android/iOS) se omite `tauri-plugin-shell` y los sidecars nativos;
-        // las descargas continúan operando exclusivamente mediante RapidAPI.
+        // ON MOBILE (ANDROID/IOS), THE SHELL PLUGIN AND DESKTOP TOOLS ARE SKIPPED;
+        // DOWNLOADS CONTINUE USING RAPIDAPI ONLY.
     }
 
     builder

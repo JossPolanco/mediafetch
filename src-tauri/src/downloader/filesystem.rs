@@ -17,7 +17,7 @@ const WINDOWS_RESERVED_NAMES: &[&str] = &[
 
 const MAX_FILENAME_LEN: usize = 120;
 
-/// Determina la extensión final según el formato solicitado.
+/// CHOOSES THE FINAL FILE EXTENSION BASED ON THE REQUESTED FORMAT.
 pub fn extension_for_format(format: &str) -> &'static str {
     let trimmed = format.trim();
     if trimmed.eq_ignore_ascii_case("mp3") {
@@ -29,10 +29,10 @@ pub fn extension_for_format(format: &str) -> &'static str {
     }
 }
 
-/// Sanitiza un nombre de archivo para que sea seguro en Windows, Linux y Android.
+/// CLEANS A FILE NAME SO IT IS SAFE ON WINDOWS, LINUX, AND ANDROID.
 pub fn sanitize_filename(raw: &str) -> String {
     let trimmed = raw.trim();
-    // Elimina extensión .mp3, .mp4 o .mov si el usuario ya la escribió manualmente
+    // REMOVE .MP3, .MP4, OR .MOV IF THE USER TYPED THE EXTENSION MANUALLY
     let without_ext = trimmed
         .strip_suffix(".mp3")
         .or_else(|| trimmed.strip_suffix(".MP3"))
@@ -55,7 +55,7 @@ pub fn sanitize_filename(raw: &str) -> String {
         })
         .collect();
 
-    // Colapsa espacios múltiples y quita puntos/espacios al inicio y final (inválidos en Windows)
+    // COLLAPSE EXTRA SPACES AND REMOVE LEADING OR TRAILING DOTS AND SPACES (NOT ALLOWED ON WINDOWS)
     sanitized = sanitized
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -82,7 +82,7 @@ pub fn sanitize_filename(raw: &str) -> String {
     sanitized
 }
 
-/// Evita sobrescribir archivos existentes agregando ` (1)`, ` (2)`, etc.
+/// AVOIDS OVERWRITING EXISTING FILES BY ADDING (1), (2), ETC. TO THE NAME.
 pub fn resolve_unique_path(dir: &Path, base_name: &str, ext: &str) -> PathBuf {
     let mut candidate = dir.join(format!("{base_name}.{ext}"));
     if !candidate.exists() {
@@ -116,7 +116,7 @@ fn parse_content_length_header(headers: &reqwest::header::HeaderMap) -> Option<u
         }
     }
 
-    // Soporta `Content-Range: bytes 0-0/12345678`
+    // SUPPORTS CONTENT-RANGE HEADERS LIKE "BYTES 0-0/12345678"
     if let Some(range) = headers
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
@@ -133,8 +133,8 @@ fn parse_content_length_header(headers: &reqwest::header::HeaderMap) -> Option<u
     None
 }
 
-/// Intenta descubrir el peso total del archivo mediante `HEAD` o `Range: bytes=0-0` (1 byte)
-/// cuando el servidor omite `Content-Length` en la petición `GET` principal.
+/// TRIES TO FIND THE TOTAL FILE SIZE USING A HEAD OR 1-BYTE RANGE REQUEST
+/// WHEN THE SERVER DOES NOT SEND THE CONTENT-LENGTH HEADER.
 async fn probe_total_bytes(client: &Client, download_url: &str) -> Option<u64> {
     if let Ok(head_resp) = client
         .head(download_url)
@@ -164,7 +164,7 @@ async fn probe_total_bytes(client: &Client, download_url: &str) -> Option<u64> {
     {
         if range_resp.status().is_success() || range_resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
             if let Some(total) = parse_content_length_header(range_resp.headers()) {
-                // Evitar tomar "1" como tamaño total si el servidor solo respondió Content-Length: 1 sin Content-Range
+                // AVOID USING "1" AS THE TOTAL SIZE IF THE SERVER ONLY SENT CONTENT-LENGTH: 1 WITHOUT CONTENT-RANGE
                 if total > 1 {
                     return Some(total);
                 }
@@ -175,7 +175,7 @@ async fn probe_total_bytes(client: &Client, download_url: &str) -> Option<u64> {
     None
 }
 
-/// Paso 3: Descarga el archivo por streaming (chunks) directamente al disco con soporte de pausa y cancelación.
+/// STEP 3: DOWNLOADS THE FILE IN SMALL PIECES DIRECTLY TO DISK WITH PAUSE AND CANCEL SUPPORT.
 pub async fn stream_download_to_disk(
     app: &AppHandle,
     client: &Client,
@@ -350,13 +350,13 @@ pub async fn stream_download_to_disk(
     drop(file);
 
     if let Err(err) = stream_result {
-        // Limpia el archivo incompleto si la descarga fue cancelada o falló
+        // DELETE THE INCOMPLETE FILE IF THE DOWNLOAD WAS CANCELLED OR FAILED
         let _ = tokio::fs::remove_file(dest_path).await;
         return Err(err);
     }
 
-    // Si es un contenedor MP4, verifica y repara in-place el descriptor de audio AAC (`esds`)
-    // para garantizar compatibilidad en Windows Media Player, Android e iOS sin recodificar.
+    // IF THIS IS AN MP4 FILE, CHECK AND REPAIR THE AUDIO HEADER IN PLACE
+    // SO IT PLAYS PROPERLY ON WINDOWS MEDIA PLAYER, ANDROID, AND IOS WITHOUT RE-ENCODING.
     if dest_path
         .extension()
         .and_then(|ext| ext.to_str())

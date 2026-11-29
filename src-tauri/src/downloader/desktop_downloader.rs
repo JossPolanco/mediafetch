@@ -1,8 +1,7 @@
-//! Módulo de descarga local para escritorio (Windows, macOS, Linux).
+//! LOCAL DOWNLOAD MODULE FOR DESKTOP COMPUTERS (WINDOWS, MACOS, LINUX).
 //!
-//! Compilado únicamente bajo `#[cfg(desktop)]`. Ejecuta los sidecars `yt-dlp` y `ffmpeg`
-//! mediante `tauri_plugin_shell::ShellExt` con extracción de metadatos, progreso en tiempo real,
-//! conversión MP3/MP4, recorte opcional por rango de tiempo y cancelación limpia.
+//! THIS CODE ONLY RUNS ON DESKTOP. IT USES THE YT-DLP AND FFMPEG TOOLS TO GET VIDEO DETAILS,
+//! DOWNLOAD FILES WITH LIVE PROGRESS, CONVERT TO MP3 OR MP4, TRIM BY TIME, AND CANCEL SAFELY.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,14 +18,14 @@ use crate::downloader::filesystem::{resolve_unique_path, sanitize_filename};
 use crate::downloader::models::{DownloadProgressEvent, DOWNLOAD_PROGRESS_EVENT};
 use crate::downloader::web_api::detect_platform_name;
 
-/// Nombres base de los sidecars declarados en `tauri.conf.json` (`bundle.externalBin`).
+/// BASE NAMES OF THE EXTERNAL TOOLS CONFIGURED IN TAURI.CONF.JSON.
 pub const YT_DLP_SIDECAR: &str = "yt-dlp";
 #[allow(dead_code)]
 pub const FFMPEG_SIDECAR: &str = "ffmpeg";
 
 const FINAL_PATH_MARKER: &str = "__FINAL_PATH__:";
 
-/// Metadatos extraídos de cualquier sitio soportado por `yt-dlp --dump-single-json`.
+/// VIDEO OR AUDIO DETAILS EXTRACTED BY RUNNING YT-DLP BEFORE DOWNLOADING.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopMediaMetadata {
@@ -40,21 +39,21 @@ pub struct DesktopMediaMetadata {
     pub default_extension: String,
 }
 
-/// Opciones de descarga local con `yt-dlp` + `ffmpeg`.
+/// SETTINGS NEEDED TO START A LOCAL DESKTOP DOWNLOAD WITH YT-DLP AND FFMPEG.
 #[derive(Debug, Clone)]
 pub struct DesktopDownloadRequest<'a> {
     pub url: &'a str,
-    /// Formato solicitado: `"mp3"`, `"720"`, `"1080"`, `"mp4"` o altura numérica (ej. `"480"`, `"1440"`).
+    /// REQUESTED FORMAT: "MP3", "720", "1080", "MP4", OR A VIDEO HEIGHT NUMBER LIKE "480".
     pub format: &'a str,
     pub custom_filename: Option<&'a str>,
     pub suggested_title: Option<&'a str>,
-    /// Tiempo de inicio opcional para recorte (ej. `"0:45"` o `"00:01:30"`).
+    /// OPTIONAL START TIME TO TRIM THE VIDEO OR AUDIO (FOR EXAMPLE: "0:45" OR "00:01:30").
     pub start_time: Option<&'a str>,
-    /// Tiempo de fin opcional para recorte (ej. `"1:45"` o `"00:03:00"`).
+    /// OPTIONAL END TIME TO TRIM THE VIDEO OR AUDIO (FOR EXAMPLE: "1:45" OR "00:03:00").
     pub end_time: Option<&'a str>,
 }
 
-/// Resultado de una descarga exitosa con `yt-dlp`.
+/// INFORMATION ABOUT THE FINAL FILE AFTER A SUCCESSFUL YT-DLP DOWNLOAD.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct DesktopDownloadResult {
@@ -70,8 +69,7 @@ struct YtDlpProgressUpdate {
     eta: Option<String>,
 }
 
-/// Localiza el binario `ffmpeg` empaquetado junto al ejecutable de Tauri (si existe)
-/// para pasarlo a `yt-dlp` mediante `--ffmpeg-location`.
+/// FINDS THE FFMPEG PROGRAM NEXT TO THIS APP SO YT-DLP CAN MERGE VIDEO AND AUDIO.
 fn resolve_ffmpeg_location() -> Option<PathBuf> {
     let exe_path = std::env::current_exe().ok()?;
     let exe_dir = exe_path.parent()?;
@@ -83,7 +81,7 @@ fn resolve_ffmpeg_location() -> Option<PathBuf> {
     None
 }
 
-/// Valida un timestamp de recorte (ej. `45`, `0:45`, `01:23:45`, `0:45.5`).
+/// CHECKS THAT A TRIM TIME IS WRITTEN CORRECTLY (FOR EXAMPLE: "45", "0:45", OR "01:23:45").
 fn sanitize_trim_timestamp(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -109,7 +107,7 @@ fn sanitize_trim_timestamp(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// Construye el argumento `--download-sections` si el usuario indicó inicio y/o fin.
+/// CREATES THE TRIM ARGUMENT FOR YT-DLP WHEN THE USER PROVIDES A START OR END TIME.
 fn build_download_section_arg(
     start_time: Option<&str>,
     end_time: Option<&str>,
@@ -133,7 +131,7 @@ fn build_download_section_arg(
     }
 }
 
-/// Normaliza el formato solicitado y devuelve `(es_mp3, altura_maxima_video, extension_final)`.
+/// READS THE REQUESTED FORMAT AND RETURNS WHETHER IT IS MP3, THE MAX VIDEO HEIGHT, AND THE FILE EXTENSION.
 fn resolve_format_spec(raw_format: &str) -> (bool, Option<u32>, &'static str) {
     let trimmed = raw_format.trim().to_ascii_lowercase();
     if trimmed == "mp3" {
@@ -147,11 +145,11 @@ fn resolve_format_spec(raw_format: &str) -> (bool, Option<u32>, &'static str) {
         }
     }
 
-    // Por defecto video MP4 hasta 1080p
+    // USE MP4 VIDEO UP TO 1080P BY DEFAULT
     (false, Some(1080), "mp4")
 }
 
-/// Construye la lista dinámica de argumentos para `yt-dlp` según formato, recorte y ruta de salida.
+/// PREPARES ALL COMMAND-LINE OPTIONS FOR YT-DLP BASED ON FORMAT, TRIM TIMES, AND OUTPUT PATH.
 fn build_ytdlp_download_args(
     url: &str,
     format: &str,
@@ -210,8 +208,7 @@ fn build_ytdlp_download_args(
     Ok(args)
 }
 
-/// Parsea una línea de progreso estándar de `yt-dlp`:
-/// ej. `[download]  45.2% of   15.23MiB at    2.54MiB/s ETA 00:03`
+/// READS A YT-DLP PROGRESS LINE AND EXTRACTS THE PERCENTAGE, SPEED, AND ESTIMATED TIME LEFT.
 fn parse_ytdlp_progress_line(line: &str) -> Option<YtDlpProgressUpdate> {
     let trimmed = line.trim();
     let rest = trimmed.strip_prefix("[download]")?.trim();
@@ -239,7 +236,7 @@ fn parse_ytdlp_progress_line(line: &str) -> Option<YtDlpProgressUpdate> {
     })
 }
 
-/// Detecta si `yt-dlp` entró en fase de post-procesamiento / mezcla / conversión con `ffmpeg`.
+/// CHECKS IF YT-DLP HAS FINISHED DOWNLOADING AND IS NOW CONVERTING OR MERGING WITH FFMPEG.
 fn is_postprocessing_line(line: &str) -> bool {
     let trimmed = line.trim_start();
     trimmed.starts_with("[Merger]")
@@ -250,7 +247,7 @@ fn is_postprocessing_line(line: &str) -> bool {
         || trimmed.starts_with("[Fixup")
 }
 
-/// Traduce y clarifica los mensajes de error más frecuentes de `stderr` de `yt-dlp`.
+/// TURNS TECHNICAL YT-DLP ERROR MESSAGES INTO CLEAR MESSAGES FOR THE USER.
 pub fn format_ytdlp_error(stderr_lines: &[String], exit_code: Option<i32>) -> String {
     let joined = stderr_lines
         .iter()
@@ -304,7 +301,7 @@ pub fn format_ytdlp_error(stderr_lines: &[String], exit_code: Option<i32>) -> St
             .to_string();
     }
 
-    // Buscar la línea más informativa que comience con "ERROR:"
+    // FIND THE LAST LINE THAT STARTS WITH "ERROR:" TO SHOW THE MOST USEFUL REASON
     if let Some(err_line) = stderr_lines
         .iter()
         .rev()
@@ -383,8 +380,7 @@ fn extract_thumbnail_url(json: &Value) -> Option<String> {
         })
 }
 
-/// 1.- Extractor de metadatos con `yt-dlp --dump-single-json --no-warnings <URL>`.
-/// Obtiene título real, duración, miniatura, canal/autor, plataforma y resoluciones disponibles.
+/// GETS VIDEO DETAILS (TITLE, DURATION, THUMBNAIL, AND AVAILABLE QUALITIES) USING YT-DLP.
 pub async fn extract_metadata(
     app: &AppHandle,
     url: &str,
@@ -417,7 +413,7 @@ pub async fn extract_metadata(
     let root: Value = serde_json::from_str(json_line)
         .map_err(|e| format!("No se pudo interpretar el JSON de metadatos de yt-dlp: {e}"))?;
 
-    // Si yt-dlp devolvió una playlist/entrada contenedora, tomamos la primera entrada
+    // IF YT-DLP RETURNED A PLAYLIST OBJECT, USE THE FIRST VIDEO ENTRY
     let primary = root
         .get("entries")
         .and_then(Value::as_array)
@@ -467,7 +463,7 @@ pub async fn extract_metadata(
     })
 }
 
-/// Limpia archivos temporales o incompletos (`.part`, `.ytdl`, etc.) tras cancelación o error.
+/// DELETES INCOMPLETE TEMPORARY FILES (.PART, .YTDL) IF THE DOWNLOAD IS CANCELLED OR FAILS.
 async fn cleanup_partial_files(download_dir: &Path, stem_prefix: &str) {
     let Ok(mut entries) = tokio::fs::read_dir(download_dir).await else {
         return;
@@ -487,8 +483,7 @@ async fn cleanup_partial_files(download_dir: &Path, stem_prefix: &str) {
     }
 }
 
-/// 2 y 3.- Descarga local con `yt-dlp` + `ffmpeg` usando `.spawn()` con progreso en tiempo real,
-/// conversión dinámica (MP3 / MP4) y recorte opcional por rango de tiempo.
+/// RUNS YT-DLP AND FFMPEG IN THE BACKGROUND, SENDS LIVE PROGRESS TO THE UI, AND SUPPORTS FORMAT CONVERSION AND TRIMMING.
 pub async fn download_with_ytdlp(
     app: &AppHandle,
     control: &DownloadControl,
@@ -507,7 +502,7 @@ pub async fn download_with_ytdlp(
         .await
         .map_err(|e| format!("No se pudo preparar la carpeta de Descargas: {e}"))?;
 
-    // Paso 1: Extraer metadatos reales antes de descargar (título, duración, resoluciones)
+    // STEP 1: GET THE REAL TITLE AND MEDIA DETAILS BEFORE STARTING THE DOWNLOAD
     let _ = app.emit(
         DOWNLOAD_PROGRESS_EVENT,
         DownloadProgressEvent::starting("Analizando enlace y metadatos con yt-dlp..."),
@@ -676,7 +671,7 @@ pub async fn download_with_ytdlp(
         return Err(format_ytdlp_error(&stderr_lines, exit_code));
     }
 
-    // Resolver la ruta final real escrita en disco
+    // FIND THE REAL PATH OF THE SAVED FILE ON DISK
     let final_path_buf = reported_final_path
         .map(PathBuf::from)
         .filter(|p| p.exists())

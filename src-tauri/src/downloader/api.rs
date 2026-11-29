@@ -52,7 +52,7 @@ async fn fetch_duration_seconds(client: &Client, video_id: &str) -> Option<u64> 
     extract_duration_seconds_from_html(&html)
 }
 
-/// Obtiene título, canal, miniatura y duración sin consumir cuota de RapidAPI.
+/// GETS THE VIDEO TITLE, CHANNEL, THUMBNAIL, AND DURATION WITHOUT USING RAPIDAPI QUOTA.
 pub async fn fetch_video_metadata(
     url: &str,
     video_id: Option<&str>,
@@ -119,7 +119,7 @@ const DOWNLOAD_ENDPOINT: &str = "https://youtube-info-download-api.p.rapidapi.co
 const PROGRESS_ENDPOINT: &str = "https://youtube-info-download-api.p.rapidapi.com/api/progress";
 
 const POLL_INTERVAL_MS: u64 = 2500;
-const MAX_POLL_ATTEMPTS: usize = 60; // ~150 segundos
+const MAX_POLL_ATTEMPTS: usize = 60; // ABOUT 150 SECONDS TOTAL WAIT TIME
 
 #[derive(Debug)]
 pub struct ConversionStartResult {
@@ -157,7 +157,7 @@ fn extract_http_error_detail(body_text: &str) -> String {
     }
 }
 
-/// Carga `.env` sobrescribiendo variables previas para que cambios en `.env` se reflejen al instante.
+/// LOADS THE .ENV FILE AND REPLACES OLD VALUES SO CHANGES IN .ENV WORK IMMEDIATELY.
 fn load_dotenv_file() {
     if let Ok(path) = dotenvy::dotenv_override() {
         println!("[downloader] .env cargado desde: {}", path.display());
@@ -178,9 +178,8 @@ fn load_dotenv_file() {
     println!("[downloader] No se encontró archivo .env; usando variables de entorno del sistema.");
 }
 
-/// Lee la API Key desde variables de entorno (cargando `.env` si existe),
-/// y si no está disponible en tiempo de ejecución (por ejemplo en Android APK),
-/// usa la clave incrustada al compilar mediante `build.rs`.
+/// READS THE RAPIDAPI KEY FROM ENVIRONMENT VARIABLES OR THE .ENV FILE.
+/// IF IT IS NOT AVAILABLE AT RUNTIME (FOR EXAMPLE ON ANDROID), IT USES THE KEY SAVED DURING BUILD.
 pub fn load_api_key() -> Result<String, String> {
     load_dotenv_file();
 
@@ -232,7 +231,7 @@ fn build_rapidapi_headers(api_key: &str) -> Result<HeaderMap, String> {
     Ok(headers)
 }
 
-/// Paso 1: Solicita a RapidAPI iniciar la conversión del video/audio y devuelve el `id`.
+/// STEP 1: ASKS RAPIDAPI TO START CONVERTING THE VIDEO OR AUDIO AND RETURNS THE JOB ID.
 pub async fn initiate_conversion(
     client: &Client,
     api_key: &str,
@@ -298,7 +297,7 @@ pub async fn initiate_conversion(
     })
 }
 
-/// Paso 2: Realiza polling cada 2.5s a `/api/progress?id={id}` hasta obtener `download_url`.
+/// STEP 2: CHECKS /API/PROGRESS?ID={ID} EVERY 2.5 SECONDS UNTIL THE DOWNLOAD LINK IS READY.
 pub async fn poll_conversion_progress(
     app: &AppHandle,
     client: &Client,

@@ -9,8 +9,7 @@ pub mod mp4_fix;
 pub mod web_api;
 pub mod youtube_search;
 
-/// Devuelve el identificador del motor de descarga objetivo según la plataforma compilada.
-/// Actualmente el flujo de RapidAPI sigue activo en todas las plataformas hasta el siguiente sprint.
+/// RETURNS THE TARGET PLATFORM NAME ("DESKTOP" OR "MOBILE") DEPENDING ON WHERE THE APP IS BUILT.
 #[cfg(desktop)]
 #[allow(dead_code)]
 pub const PLATFORM_TARGET: &str = "desktop";

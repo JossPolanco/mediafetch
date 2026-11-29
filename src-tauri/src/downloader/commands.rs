@@ -50,8 +50,8 @@ fn is_youtube_url(url: &str) -> bool {
     lower.contains("youtube.com") || lower.contains("youtu.be")
 }
 
-/// Construye un mensaje de error claro y accionable cuando fallan tanto `yt-dlp`
-/// como el respaldo `RapidAPI` (incluyendo sitios no permitidos o sin API Key).
+/// BUILDS A CLEAR ERROR MESSAGE WHEN BOTH THE LOCAL ENGINE (YT-DLP) AND THE BACKUP SERVICE (RAPIDAPI) FAIL.
+/// IT ALSO EXPLAINS IF THE WEBSITE IS NOT ALLOWED OR IF THE RAPIDAPI KEY IS MISSING.
 #[cfg(desktop)]
 fn compose_desktop_fallback_error(url: &str, ytdlp_err: &str, rapidapi_err: &str) -> String {
     let rapid_lower = rapidapi_err.to_ascii_lowercase();
@@ -152,7 +152,7 @@ pub async fn get_web_media_info(app: AppHandle, url: String) -> Result<WebMediaI
     }
 }
 
-/// Flujo RapidAPI para sitios web (usado directamente en Android y como respaldo en PC).
+/// DOWNLOADS MEDIA FROM GENERAL WEBSITES USING RAPIDAPI (USED DIRECTLY ON ANDROID AND AS A BACKUP ON PC).
 async fn download_web_via_rapidapi(
     app: &AppHandle,
     control: &DownloadControl,
@@ -383,7 +383,7 @@ fn emit_and_fail(app: &AppHandle, err: String) -> String {
     err
 }
 
-/// Flujo RapidAPI para YouTube (usado directamente en Android y como respaldo en PC).
+/// DOWNLOADS YOUTUBE VIDEOS USING RAPIDAPI (USED DIRECTLY ON ANDROID AND AS A BACKUP ON PC).
 async fn download_youtube_via_rapidapi(
     app: &AppHandle,
     control: &DownloadControl,
@@ -399,7 +399,7 @@ async fn download_youtube_via_rapidapi(
     let api_key = load_api_key()?;
     let client = build_http_client()?;
 
-    // Paso 1: Iniciar conversión en RapidAPI
+    // STEP 1: ASK RAPIDAPI TO START CONVERTING THE VIDEO
     let start_res = tokio::select! {
         _ = control.wait_for_cancel() => {
             return Err(DOWNLOAD_CANCELLED_ERR.to_string());
@@ -417,10 +417,10 @@ async fn download_youtube_via_rapidapi(
         ),
     );
 
-    // Paso 2: Polling cada 2.5s hasta obtener download_url
+    // STEP 2: CHECK THE CONVERSION STATUS EVERY 2.5 SECONDS UNTIL THE DOWNLOAD LINK IS READY
     let ready_res = poll_conversion_progress(app, &client, &api_key, &start_res.id, control).await?;
 
-    // Paso 3: Resolver carpeta de Descargas y nombre de archivo sanitizado
+    // STEP 3: FIND THE SYSTEM DOWNLOADS FOLDER AND CREATE A SAFE FILE NAME
     let download_dir = app
         .path()
         .download_dir()

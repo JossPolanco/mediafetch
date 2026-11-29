@@ -363,8 +363,8 @@ async fn search_youtube_rapidapi_fallback(
     Ok(Vec::new())
 }
 
-/// Busca videos en YouTube devolviendo como máximo 5 resultados.
-/// Intenta primero búsqueda directa gratuita de YouTube y usa RapidAPI `/youtube/search` como respaldo.
+/// SEARCHES YOUTUBE AND RETURNS AT MOST 5 RESULTS.
+/// TRIES FREE DIRECT YOUTUBE SEARCH FIRST AND USES RAPIDAPI /YOUTUBE/SEARCH AS A BACKUP.
 pub async fn search_youtube(query: &str, limit: Option<usize>) -> Result<Vec<YouTubeSearchItem>, String> {
     let trimmed = query.trim();
     if trimmed.chars().count() < 2 {

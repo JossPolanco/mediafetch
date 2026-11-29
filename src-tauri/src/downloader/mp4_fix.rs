@@ -4,19 +4,19 @@ use std::path::Path;
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-/// Tabla oficial de frecuencias ISO/IEC 14496-3 para `samplingFrequencyIndex` (0..=12).
+/// OFFICIAL AAC AUDIO SAMPLE RATES FROM THE ISO/IEC 14496-3 STANDARD.
 const AAC_SAMPLE_RATES: [u32; 13] = [
     96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
 ];
 
-const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024; // Límite defensivo de 64 MB para `moov`
+const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024; // SAFETY LIMIT OF 64 MB FOR THE MOOV HEADER SECTION
 
-/// Construye los 2 bytes de `AudioSpecificConfig` para AAC-LC (`audioObjectType = 2`).
+/// BUILDS THE 2-BYTE AUDIO CONFIGURATION HEADER FOR AAC-LC AUDIO.
 fn build_aac_lc_asc(sample_rate: u32, channels: u16) -> [u8; 2] {
     let freq_idx = AAC_SAMPLE_RATES
         .iter()
         .position(|&sr| sr == sample_rate)
-        .unwrap_or(4) as u8; // Por defecto 4 = 44100 Hz
+        .unwrap_or(4) as u8; // DEFAULT TO INDEX 4 (44100 HZ)
 
     let ch_cfg = if (1..=7).contains(&channels) {
         channels as u8
@@ -24,13 +24,13 @@ fn build_aac_lc_asc(sample_rate: u32, channels: u16) -> [u8; 2] {
         2
     };
 
-    let audio_object_type: u8 = 2; // AAC-LC
+    let audio_object_type: u8 = 2; // AAC-LC AUDIO TYPE
     let byte0 = (audio_object_type << 3) | (freq_idx >> 1);
     let byte1 = ((freq_idx & 1) << 7) | (ch_cfg << 3);
     [byte0, byte1]
 }
 
-/// Lee una longitud codificada en formato expandible ISO/IEC 14496-1 (1 a 4 bytes con MSB 0x80).
+/// READS A VARIABLE-SIZE LENGTH VALUE (1 TO 4 BYTES) USED INSIDE MP4 AUDIO DESCRIPTORS.
 fn read_descr_len(buf: &[u8], pos: usize) -> Option<(usize, usize)> {
     let mut len: usize = 0;
     let mut read_bytes: usize = 0;
@@ -47,7 +47,7 @@ fn read_descr_len(buf: &[u8], pos: usize) -> Option<(usize, usize)> {
     Some((len, read_bytes))
 }
 
-/// Codifica una longitud ISO/IEC 14496-1 ocupando exactamente `width` bytes (1..=4).
+/// WRITES A DESCRIPTOR LENGTH VALUE USING THE EXACT NUMBER OF BYTES (1 TO 4).
 fn encode_descr_len(len: usize, width: usize) -> Vec<u8> {
     let mut out = vec![0u8; width];
     for (i, slot) in out.iter_mut().enumerate() {
@@ -58,14 +58,12 @@ fn encode_descr_len(len: usize, width: usize) -> Vec<u8> {
     out
 }
 
-/// Repara en memoria un átomo `mp4a` manteniendo exactamente su tamaño original (`delta == 0`)
-/// para no desplazar ningún offset (`stco`, `co64`, `tfhd.base_data_offset` ni `mfra`).
+/// FIXES THE MP4A AUDIO HEADER IN MEMORY WITHOUT CHANGING ITS FILE SIZE
+/// SO VIDEO AND AUDIO TIMING OFFSETS STAY VALID.
 ///
-/// Cubre los dos fallos del muxer de streaming de la API (`savenow.to`):
-/// 1. `esds` sin `DecSpecificInfoTag` (`0x05` / `AudioSpecificConfig`), lo que provoca el error
-///    `0xC00D5212` ("codificado en formato mp4a, que no se admite") en Windows y silencio en Android.
-/// 2. `esds` con `DecSpecificInfoTag` rellenado con 14 bytes `0x00` al final (`uint8_t asc[16]`),
-///    lo que hace fallar decodificadores estrictos como Fraunhofer FDK-AAC en Android.
+/// THIS FIXES TWO COMMON ISSUES FROM THE API VIDEO STREAM:
+/// 1. MISSING AUDIO CONFIG TAG (0X05), WHICH CAUSES PLAYBACK ERRORS ON WINDOWS AND SILENCE ON ANDROID.
+/// 2. EXTRA ZERO BYTES AT THE END OF THE AUDIO CONFIG, WHICH BREAKS STRICT ANDROID DECODERS.
 fn patch_mp4a_in_place(mp4a: &mut [u8]) -> bool {
     if mp4a.len() < 36 || &mp4a[4..8] != b"mp4a" {
         return false;
@@ -118,7 +116,7 @@ fn patch_esds_inside_mp4a(
     sample_rate: u32,
     channels: u16,
 ) -> bool {
-    let payload_start = esds_off + 12; // 4 (size) + 4 ('esds') + 4 (version+flags)
+    let payload_start = esds_off + 12; // 4 BYTES SIZE + 4 BYTES 'ESDS' + 4 BYTES VERSION/FLAGS
     let esds_end = esds_off + esds_size;
     if payload_start >= esds_end {
         return false;
@@ -127,7 +125,7 @@ fn patch_esds_inside_mp4a(
 
     let mut q = payload_start;
     if *mp4a.get(q).unwrap_or(&0) != 0x03 {
-        return false; // ES_DescrTag
+        return false; // EXPECTED ES_DESCRTAG (0X03)
     }
 
     let Some((_es_len, es_len_bytes)) = read_descr_len(mp4a, q + 1) else {
@@ -157,7 +155,7 @@ fn patch_esds_inside_mp4a(
     q += es_hdr_len;
 
     if *mp4a.get(q).unwrap_or(&0) != 0x04 {
-        return false; // DecoderConfigDescrTag
+        return false; // EXPECTED DECODERCONFIGDESCRTAG (0X04)
     }
     let Some((dc_len, dc_len_bytes)) = read_descr_len(mp4a, q + 1) else {
         return false;
@@ -170,18 +168,17 @@ fn patch_esds_inside_mp4a(
 
     let object_type_indication = mp4a[dc_start];
     if object_type_indication != 0x40 {
-        return false; // Solo aplicamos a pistas AAC (0x40)
+        return false; // ONLY FIX AAC AUDIO TRACKS (0X40)
     }
 
     let dc_fixed_13 = mp4a[dc_start..dc_start + 13].to_vec();
     let dc_sub = &mp4a[dc_start + 13..dc_end];
 
-    // Caso 1: Falta por completo `DecSpecificInfoTag` (0x05)
+    // CASE 1: THE AUDIO CONFIG TAG (0X05) IS COMPLETELY MISSING
     if dc_sub.is_empty() || dc_sub[0] != 0x05 {
         let asc = build_aac_lc_asc(sample_rate, channels);
 
-        // Tamaño mínimo usando longitudes de 1 byte en los 4 descriptores (0x03, 0x04, 0x05, 0x06):
-        // 03 <w0> [es_header] 04 <w1> [dc_fixed_13] 05 <w2> [asc(2)] 06 <w3> 02
+        // MINIMUM SIZE NEEDED USING 1-BYTE LENGTHS FOR ALL 4 DESCRIPTORS (0X03, 0X04, 0X05, 0X06)
         let min_total = (1 + 1 + es_header.len())
             + (1 + 1 + dc_fixed_13.len())
             + (1 + 1 + asc.len())
@@ -235,7 +232,7 @@ fn patch_esds_inside_mp4a(
         return true;
     }
 
-    // Caso 2: `DecSpecificInfoTag` (0x05) existe pero tiene ceros sobrantes al final (>= 8 bytes)
+    // CASE 2: THE AUDIO CONFIG TAG (0X05) EXISTS, BUT HAS EXTRA ZERO BYTES AT THE END
     let Some((dsi_len, dsi_len_bytes)) = read_descr_len(dc_sub, 1) else {
         return false;
     };
@@ -258,7 +255,7 @@ fn patch_esds_inside_mp4a(
     let tail_after_dc = mp4a[dc_end..esds_end].to_vec();
     let siblings_after_esds = mp4a[esds_end..].to_vec();
 
-    // Reconstruimos `esds` con longitudes de 4 bytes (mismo ancho que traía) y agregamos caja `free` de `saved` bytes al final de `mp4a`
+    // REBUILD ESDS WITH 4-BYTE LENGTHS AND ADD A "FREE" PADDING BOX AT THE END TO KEEP THE SAME SIZE
     if es_len_bytes != 4 || dc_len_bytes != 4 || dsi_len_bytes != 4 {
         return false;
     }
@@ -292,7 +289,7 @@ fn patch_esds_inside_mp4a(
     let siblings_end = new_esds_end + siblings_after_esds.len();
     mp4a[new_esds_end..siblings_end].copy_from_slice(&siblings_after_esds);
 
-    // Caja ISO `free` de `saved` bytes para conservar el tamaño exacto de `mp4a`
+    // ADD AN EMPTY "FREE" BOX OF THE SAVED SIZE SO THE TOTAL MP4A SIZE DOES NOT CHANGE
     let mp4a_total = mp4a.len();
     mp4a[siblings_end..mp4a_total].fill(0);
     mp4a[siblings_end..siblings_end + 4].copy_from_slice(&(saved as u32).to_be_bytes());
@@ -304,7 +301,7 @@ fn patch_esds_inside_mp4a(
     true
 }
 
-/// Recorre recursivamente los contenedores dentro de `moov` buscando `stsd` -> `mp4a`.
+/// SEARCHES THROUGH THE MP4 MOOV HEADER CONTAINERS TO FIND AND FIX AUDIO TRACKS (STSD -> MP4A).
 pub fn patch_moov_bytes(buf: &mut [u8]) -> bool {
     let mut patched_any = false;
     let len = buf.len();
@@ -354,8 +351,8 @@ pub fn patch_moov_bytes(buf: &mut [u8]) -> bool {
     patched_any
 }
 
-/// Abre un archivo MP4 en disco, localiza únicamente el átomo `moov` sin cargar el video en RAM,
-/// repara el descriptor `esds` en su mismo lugar (`delta == 0`) y guarda los bytes corregidos.
+/// OPENS AN MP4 FILE ON DISK, READS ONLY THE MOOV HEADER WITHOUT LOADING THE WHOLE VIDEO INTO RAM,
+/// FIXES THE AUDIO DESCRIPTOR IN PLACE, AND SAVES THE UPDATED BYTES.
 pub async fn repair_mp4_audio_header_in_place(file_path: &Path) -> Result<bool, String> {
     let mut file = OpenOptions::new()
         .read(true)
@@ -447,7 +444,7 @@ mod tests {
 
     #[test]
     fn repairs_missing_dec_specific_info_with_zero_delta() {
-        // Átomo `mp4a` real capturado de RapidAPI ("North Star.mp4", 80 bytes) sin tag 0x05 en `esds`
+        // REAL MP4A HEADER CAPTURED FROM RAPIDAPI ("NORTH STAR.MP4", 80 BYTES) MISSING THE 0X05 AUDIO CONFIG TAG
         let hex = "000000506d703461000000000000000100000000000000000002001000000000ac4400000000002c6573647300000000038080801b000200048080800d40150000000000000000000000068080800102";
         let mut mp4a: Vec<u8> = (0..hex.len())
             .step_by(2)
@@ -457,15 +454,15 @@ mod tests {
         let orig_len = mp4a.len();
         assert!(patch_mp4a_in_place(&mut mp4a));
         assert_eq!(mp4a.len(), orig_len);
-        // Debe contener el AudioSpecificConfig 0x12 0x10 (44100 Hz, 2 canales)
+        // MUST CONTAIN THE AUDIOSPECIFICCONFIG BYTES 0X12 0X10 (44100 HZ, 2 CHANNELS)
         assert!(mp4a.windows(2).any(|w| w == [0x12, 0x10]));
-        // Debe ser idempotente al ejecutarse por segunda vez
+        // RUNNING THE FIX A SECOND TIME SHOULD DO NOTHING
         assert!(!patch_mp4a_in_place(&mut mp4a));
     }
 
     #[test]
     fn trims_zero_padded_dec_specific_info_with_zero_delta() {
-        // Átomo `mp4a` real capturado de RapidAPI ("Me at the zoo.mp4", 121 bytes) con ASC de 16 bytes
+        // REAL MP4A HEADER CAPTURED FROM RAPIDAPI ("ME AT THE ZOO.MP4", 121 BYTES) WITH 16-BYTE PADDED AUDIO CONFIG
         let hex = "000000796d703461000000000000000100000000000000000002001000000000ac4400000000004165736473000000000380808030000200048080802240150000000001f45e0001f45e0580808010121000000000000000000000000000000680808001020000001462747274000000000001f45e0001f45e";
         let mut mp4a: Vec<u8> = (0..hex.len())
             .step_by(2)

@@ -45,7 +45,7 @@ impl DownloadControl {
         self.paused.load(Ordering::SeqCst)
     }
 
-    /// Espera de forma reactiva hasta que se solicite cancelación.
+    /// WAITS UNTIL THE USER CLICKS THE CANCEL BUTTON.
     pub async fn wait_for_cancel(&self) {
         loop {
             let notified = self.notify.notified();
@@ -56,7 +56,7 @@ impl DownloadControl {
         }
     }
 
-    /// Si está en pausa, suspende el flujo hasta que se reanude o cancele.
+    /// IF THE DOWNLOAD IS PAUSED, WAITS UNTIL IT IS RESUMED OR CANCELLED.
     pub async fn wait_if_paused_or_cancelled(&self) -> Result<(), &'static str> {
         loop {
             let notified = self.notify.notified();
@@ -70,7 +70,7 @@ impl DownloadControl {
         }
     }
 
-    /// Duerme el tiempo indicado pero despierta al instante si se cancela la descarga.
+    /// SLEEPS FOR THE GIVEN TIME, BUT WAKES UP IMMEDIATELY IF THE USER CANCELS THE DOWNLOAD.
     pub async fn sleep_or_cancel(&self, duration: Duration) -> Result<(), &'static str> {
         let deadline = Instant::now() + duration;
         loop {

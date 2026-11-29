@@ -81,7 +81,7 @@ fn parse_duration_value(val: &Value) -> Option<u64> {
             if secs <= 0.0 {
                 return None;
             }
-            // Algunas APIs devuelven milisegundos si supera 86400
+            // SOME APIS RETURN MILLISECONDS WHEN THE NUMBER IS GREATER THAN 86400
             let normalized = if secs > 86_400.0 { secs / 1000.0 } else { secs };
             Some(normalized.round() as u64)
         }
@@ -96,7 +96,7 @@ fn parse_duration_value(val: &Value) -> Option<u64> {
                     return Some(normalized.round() as u64);
                 }
             }
-            // Soporta "MM:SS" o "HH:MM:SS"
+            // SUPPORTS "MM:SS" OR "HH:MM:SS" TIME FORMATS
             let parts: Vec<u64> = trimmed
                 .split(':')
                 .filter_map(|p| p.trim().parse::<u64>().ok())
@@ -326,7 +326,7 @@ fn extract_best_media(primary: &Value, root: &Value, input_url: &str) -> Option<
             collect_candidates_from_array(arr, input_url, &mut candidates);
         }
 
-        // Campos directos comunes (hdplay, play, video_url, download_url, hd, sd, video, url)
+        // CHECK COMMON DIRECT LINK FIELDS (HDPLAY, PLAY, VIDEO_URL, DOWNLOAD_URL, HD, SD, VIDEO, URL)
         for (key, quality_hint, bonus) in [
             ("hdplay", Some("HD"), 35),
             ("video_url", Some("HD"), 30),
@@ -376,7 +376,7 @@ fn extract_error_from_json(json: &Value) -> Option<String> {
     None
 }
 
-/// Consulta `GET /fetch?url=...` en RapidAPI y normaliza los metadatos y enlace de descarga.
+/// CALLS GET /FETCH?URL=... ON RAPIDAPI AND EXTRACTS THE CLEAN VIDEO DETAILS AND DOWNLOAD LINK.
 pub async fn fetch_web_media(
     client: &Client,
     api_key: &str,
