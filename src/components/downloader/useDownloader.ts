@@ -1,6 +1,7 @@
 import {
 	DOWNLOAD_PROGRESS_EVENT,
 	type DownloadFormat,
+	type DownloadOptions,
 	type DownloadProgressEvent,
 	type DownloadState,
 } from "./types";
@@ -53,6 +54,7 @@ export interface UseDownloaderReturn {
 		url: string,
 		format: DownloadFormat,
 		customFilename?: string,
+		options?: DownloadOptions | null,
 	) => Promise<void>;
 	cancelDownload: () => Promise<void>;
 	pauseDownload: () => Promise<void>;
@@ -125,6 +127,7 @@ export function useDownloader(): UseDownloaderReturn {
 			url: string,
 			format: DownloadFormat,
 			customFilename?: string,
+			options?: DownloadOptions | null,
 		): Promise<void> => {
 			const trimmedUrl = url.trim();
 			const trimmedName = customFilename?.trim() ?? "";
@@ -163,6 +166,7 @@ export function useDownloader(): UseDownloaderReturn {
 					url: trimmedUrl,
 					format,
 					customFilename: trimmedName.length > 0 ? trimmedName : null,
+					options: options ?? null,
 				});
 
 				let finalPath = savedPath;

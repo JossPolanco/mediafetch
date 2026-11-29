@@ -1,4 +1,8 @@
 export { DownloaderForm } from "./DownloaderForm";
+export {
+	DownloadOptionsPanel,
+	type DownloadOptionsPanelProps,
+} from "./DownloadOptionsPanel";
 export { DownloadStatus } from "./DownloadStatus";
 export { FormatSelector } from "./FormatSelector";
 export { YouTubeSearchResults } from "./YouTubeSearchResults";
@@ -22,11 +26,22 @@ export {
 	type YouTubeInputMode,
 } from "./youtubeUtils";
 export {
+	buildDownloadOptionsPayload,
+	countActiveDownloadOptions,
 	DOWNLOAD_PROGRESS_EVENT,
 	FORMAT_OPTIONS,
+	hasDownloadOptionsErrors,
+	INITIAL_DOWNLOAD_OPTIONS_STATE,
+	MP3_BITRATE_OPTIONS,
+	validateDownloadOptionsState,
 	type DownloadFormat,
+	type DownloadOptions,
+	type DownloadOptionsFormState,
+	type DownloadOptionsValidationErrors,
 	type DownloadProgressEvent,
 	type DownloadStage,
 	type DownloadState,
 	type FormatOption,
+	type MediaMetadataTags,
+	type Mp3BitrateOption,
 } from "./types";

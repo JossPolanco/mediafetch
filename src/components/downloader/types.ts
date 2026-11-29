@@ -1,5 +1,259 @@
 export type DownloadFormat = "mp3" | "720" | "1080";
 
+export type Mp3BitrateOption = 128 | 192 | 256 | 320;
+
+export const MP3_BITRATE_OPTIONS: readonly Mp3BitrateOption[] = [
+	128, 192, 256, 320,
+] as const;
+
+export interface MediaMetadataTags {
+	title?: string;
+	artist?: string;
+	album?: string;
+	trackNumber?: string;
+	year?: string;
+	genre?: string;
+}
+
+export interface DownloadOptions {
+	audioQuality?: number;
+	startTime?: string;
+	endTime?: string;
+	audioLanguage?: string;
+	addInfo?: boolean;
+	allowExtendedDuration?: boolean;
+	metadata?: MediaMetadataTags;
+}
+
+export interface DownloadOptionsFormState {
+	audioQuality: Mp3BitrateOption;
+	startTime: string;
+	endTime: string;
+	audioLanguage: string;
+	addInfo: boolean;
+	allowExtendedDuration: boolean;
+	metaTitle: string;
+	metaArtist: string;
+	metaAlbum: string;
+	metaTrackNumber: string;
+	metaYear: string;
+	metaGenre: string;
+}
+
+export const INITIAL_DOWNLOAD_OPTIONS_STATE: DownloadOptionsFormState = {
+	audioQuality: 320,
+	startTime: "",
+	endTime: "",
+	audioLanguage: "",
+	addInfo: false,
+	allowExtendedDuration: false,
+	metaTitle: "",
+	metaArtist: "",
+	metaAlbum: "",
+	metaTrackNumber: "",
+	metaYear: "",
+	metaGenre: "",
+};
+
+export function buildDownloadOptionsPayload(
+	state: DownloadOptionsFormState,
+	includeAudioQuality: boolean,
+): DownloadOptions | null {
+	const metadata: MediaMetadataTags = {};
+	const title = state.metaTitle.trim();
+	const artist = state.metaArtist.trim();
+	const album = state.metaAlbum.trim();
+	const trackNumber = state.metaTrackNumber.trim();
+	const year = state.metaYear.trim();
+	const genre = state.metaGenre.trim();
+
+	if (title) metadata.title = title;
+	if (artist) metadata.artist = artist;
+	if (album) metadata.album = album;
+	if (trackNumber) metadata.trackNumber = trackNumber;
+	if (year) metadata.year = year;
+	if (genre) metadata.genre = genre;
+
+	const options: DownloadOptions = {};
+
+	if (includeAudioQuality && state.audioQuality !== 320) {
+		options.audioQuality = state.audioQuality;
+	}
+
+	const startTime = state.startTime.trim();
+	const endTime = state.endTime.trim();
+	const audioLanguage = state.audioLanguage.trim();
+
+	if (startTime) options.startTime = startTime;
+	if (endTime) options.endTime = endTime;
+	if (audioLanguage) options.audioLanguage = audioLanguage;
+	if (state.addInfo) options.addInfo = true;
+	if (state.allowExtendedDuration) options.allowExtendedDuration = true;
+	if (Object.keys(metadata).length > 0) options.metadata = metadata;
+
+	return Object.keys(options).length > 0 ? options : null;
+}
+
+export interface DownloadOptionsValidationErrors {
+	metaTrackNumber?: string;
+	metaYear?: string;
+	startTime?: string;
+	endTime?: string;
+	audioLanguage?: string;
+}
+
+export function sanitizeTrackNumberInput(raw: string): string {
+	const cleaned = raw.replace(/[^0-9/]/g, "");
+	const firstSlash = cleaned.indexOf("/");
+	if (firstSlash === -1) {
+		return cleaned.slice(0, 4);
+	}
+	const track = cleaned.slice(0, firstSlash).slice(0, 4);
+	const total = cleaned.slice(firstSlash + 1).replace(/\//g, "").slice(0, 4);
+	return `${track}/${total}`;
+}
+
+export function sanitizeYearInput(raw: string): string {
+	return raw.replace(/\D/g, "").slice(0, 4);
+}
+
+export function sanitizeTimestampInput(raw: string): string {
+	const cleaned = raw.replace(/[^0-9:.]/g, "");
+	let colonCount = 0;
+	let dotCount = 0;
+	let result = "";
+	for (const ch of cleaned) {
+		if (ch === ":") {
+			if (colonCount >= 2 || dotCount > 0) continue;
+			colonCount += 1;
+		} else if (ch === ".") {
+			if (dotCount >= 1) continue;
+			dotCount += 1;
+		}
+		result += ch;
+	}
+	return result.slice(0, 12);
+}
+
+export function sanitizeLanguageInput(raw: string): string {
+	return raw.replace(/[^a-zA-Z-]/g, "").slice(0, 8);
+}
+
+export function parseTimestampToSeconds(raw: string): number | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	if (!/^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(trimmed)) {
+		return null;
+	}
+
+	const parts = trimmed.split(":");
+	if (parts.length === 1) {
+		const secs = Number(parts[0]);
+		return Number.isFinite(secs) && secs >= 0 ? secs : null;
+	}
+	if (parts.length === 2) {
+		const mins = Number(parts[0]);
+		const secs = Number(parts[1]);
+		if (!Number.isInteger(mins) || !Number.isFinite(secs) || secs >= 60) {
+			return null;
+		}
+		return mins * 60 + secs;
+	}
+	if (parts.length === 3) {
+		const hours = Number(parts[0]);
+		const mins = Number(parts[1]);
+		const secs = Number(parts[2]);
+		if (
+			!Number.isInteger(hours) ||
+			!Number.isInteger(mins) ||
+			!Number.isFinite(secs) ||
+			mins >= 60 ||
+			secs >= 60
+		) {
+			return null;
+		}
+		return hours * 3600 + mins * 60 + secs;
+	}
+	return null;
+}
+
+export function validateDownloadOptionsState(
+	state: DownloadOptionsFormState,
+): DownloadOptionsValidationErrors {
+	const errors: DownloadOptionsValidationErrors = {};
+
+	const track = state.metaTrackNumber.trim();
+	if (track) {
+		const match = /^(\d{1,4})(?:\/(\d{1,4}))?$/.exec(track);
+		if (!match) {
+			errors.metaTrackNumber = "Usa un número (ej. 1 o 1/12).";
+		} else {
+			const num = Number(match[1]);
+			const total = match[2] ? Number(match[2]) : null;
+			if (num <= 0 || (total !== null && (total <= 0 || num > total))) {
+				errors.metaTrackNumber = "El número de pista no es válido.";
+			}
+		}
+	}
+
+	const year = state.metaYear.trim();
+	if (year) {
+		const yearNum = Number(year);
+		if (!/^\d{4}$/.test(year) || yearNum < 1900 || yearNum > 2100) {
+			errors.metaYear = "Ingresa un año de 4 dígitos (1900–2100).";
+		}
+	}
+
+	const startRaw = state.startTime.trim();
+	const endRaw = state.endTime.trim();
+	const startSecs = startRaw ? parseTimestampToSeconds(startRaw) : null;
+	const endSecs = endRaw ? parseTimestampToSeconds(endRaw) : null;
+
+	if (startRaw && startSecs === null) {
+		errors.startTime = "Usa segundos (45) o MM:SS (0:45).";
+	}
+	if (endRaw && endSecs === null) {
+		errors.endTime = "Usa segundos (105) o MM:SS (1:45).";
+	} else if (startSecs !== null && endSecs !== null && endSecs <= startSecs) {
+		errors.endTime = "Debe ser mayor que el tiempo de inicio.";
+	}
+
+	const lang = state.audioLanguage.trim();
+	if (lang && !/^[a-zA-Z]{2,3}(-[a-zA-Z]{2,4})?$/.test(lang)) {
+		errors.audioLanguage = "Código inválido (ej. es, en, pt-BR).";
+	}
+
+	return errors;
+}
+
+export function hasDownloadOptionsErrors(
+	errors: DownloadOptionsValidationErrors,
+): boolean {
+	return Object.keys(errors).length > 0;
+}
+
+export function countActiveDownloadOptions(
+	state: DownloadOptionsFormState,
+	customFilename: string,
+	includeAudioQuality: boolean,
+): number {
+	let count = 0;
+	if (customFilename.trim()) count += 1;
+	if (includeAudioQuality && state.audioQuality !== 320) count += 1;
+	if (state.startTime.trim()) count += 1;
+	if (state.endTime.trim()) count += 1;
+	if (state.audioLanguage.trim()) count += 1;
+	if (state.addInfo) count += 1;
+	if (state.allowExtendedDuration) count += 1;
+	if (state.metaTitle.trim()) count += 1;
+	if (state.metaArtist.trim()) count += 1;
+	if (state.metaAlbum.trim()) count += 1;
+	if (state.metaTrackNumber.trim()) count += 1;
+	if (state.metaYear.trim()) count += 1;
+	if (state.metaGenre.trim()) count += 1;
+	return count;
+}
+
 export type DownloadStage =
 	| "idle"
 	| "starting"

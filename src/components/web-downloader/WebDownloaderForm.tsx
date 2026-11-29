@@ -1,13 +1,25 @@
-import { AlertTriangle, Check, ChevronDown, ClipboardPaste, Clock, Download, FileEdit, Globe, Link2, Loader2, SlidersHorizontal, User, X, } from "lucide-react";
+import { AlertTriangle, Check, ClipboardPaste, Clock, Download, Globe, Link2, Loader2, User, X, } from "lucide-react";
 import { useWebDownloader, useWebMediaInfo } from "./useWebDownloader";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { parseWebUrl, SUPPORTED_PLATFORMS_LABEL } from "./webUtils";
-import { DownloadStatus, formatDuration } from "../downloader";
+import {
+	buildDownloadOptionsPayload,
+	DownloadOptionsPanel,
+	DownloadStatus,
+	formatDuration,
+	hasDownloadOptionsErrors,
+	INITIAL_DOWNLOAD_OPTIONS_STATE,
+	validateDownloadOptionsState,
+	type DownloadOptionsFormState,
+} from "../downloader";
 import { m } from "motion/react";
 
 export function WebDownloaderForm() {
 	const [url, setUrl] = useState<string>("");
 	const [customFilename, setCustomFilename] = useState<string>("");
+	const [optionsState, setOptionsState] = useState<DownloadOptionsFormState>(
+		INITIAL_DOWNLOAD_OPTIONS_STATE,
+	);
 	const [showOptions, setShowOptions] = useState<boolean>(false);
 	const [justPasted, setJustPasted] = useState<boolean>(false);
 	const [thumbFailed, setThumbFailed] = useState<boolean>(false);
@@ -24,7 +36,6 @@ export function WebDownloaderForm() {
 
 	const parsedUrl = useMemo(() => parseWebUrl(url), [url]);
 	const hasText = url.trim().length > 0;
-	const hasCustomFilename = customFilename.trim().length > 0;
 	const showInvalidHint = hasText && url.trim().length > 8 && !parsedUrl.isValid;
 
 	const isAndroid =
@@ -47,7 +58,14 @@ export function WebDownloaderForm() {
 
 	const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
-		await startDownload(url, mediaInfo, customFilename);
+		const optionErrors = validateDownloadOptionsState(optionsState);
+		if (hasDownloadOptionsErrors(optionErrors)) {
+			setShowOptions(true);
+			return;
+		}
+		const isMp3 = mediaInfo?.extension?.toLowerCase() === "mp3";
+		const payloadOptions = buildDownloadOptionsPayload(optionsState, isMp3);
+		await startDownload(url, mediaInfo, customFilename, payloadOptions);
 	};
 
 	const handlePasteUrl = async () => {
@@ -269,99 +287,19 @@ export function WebDownloaderForm() {
 					)}
 				</div>
 
-				{/* Scalable Options Accordion */}
-				<div className="rounded-2xl border border-base-300/75 bg-base-100/55">
-					<button
-						type="button"
-						disabled={isBusy}
-						aria-expanded={showOptions}
-						aria-controls="web-download-options-panel"
-						onClick={() => setShowOptions((prev) => !prev)}
-						className="flex h-11 w-full items-center justify-between gap-3 px-3.5 text-left text-xs font-semibold text-base-content/80 transition-colors hover:text-base-content disabled:cursor-not-allowed disabled:opacity-50"
-					>
-						<span className="flex items-center gap-2">
-							<SlidersHorizontal className="h-3.5 w-3.5 text-primary" />
-							<span>Opciones</span>
-						</span>
-
-						<span className="flex min-w-0 items-center gap-2">
-							{hasCustomFilename ? (
-								<span className="max-w-36 truncate rounded-lg bg-primary/12 px-2 py-0.5 font-mono text-[11px] font-semibold text-primary">
-									{customFilename.trim()}
-									{extensionPreview}
-								</span>
-							) : (
-								<span className="text-[11px] font-medium text-base-content/45">
-									Automático
-								</span>
-							)}
-
-							<m.span
-								aria-hidden="true"
-								initial={false}
-								animate={{ rotate: showOptions ? 180 : 0 }}
-								transition={{ duration: 0.2, ease: "easeOut" }}
-								className="inline-flex text-base-content/50 will-change-transform"
-							>
-								<ChevronDown className="h-4 w-4" />
-							</m.span>
-						</span>
-					</button>
-
-					<div
-						id="web-download-options-panel"
-						aria-hidden={!showOptions}
-						className={`grid transition-[grid-template-rows,opacity] duration-220 ease-out ${showOptions
-								? "grid-rows-[1fr] opacity-100"
-								: "grid-rows-[0fr] opacity-0"
-							}`}
-					>
-						<div className="overflow-hidden">
-							<div className="border-t border-base-300/70 p-3.5">
-								<div className="space-y-3">
-									<div className="space-y-1.5">
-										<label
-											htmlFor="web-custom-filename"
-											className="block text-xs font-medium text-base-content/70"
-										>
-											Nombre del archivo
-										</label>
-
-										<label className="group flex h-11 w-full items-center gap-2 rounded-xl border border-base-300 bg-base-200 px-3 transition-colors focus-within:border-primary">
-											<FileEdit className="h-4 w-4 shrink-0 text-base-content/45 transition-colors group-focus-within:text-primary" />
-											<input
-												id="web-custom-filename"
-												type="text"
-												autoComplete="off"
-												maxLength={120}
-												tabIndex={showOptions ? 0 : -1}
-												placeholder="Usar título original"
-												value={customFilename}
-												disabled={isBusy}
-												onChange={(e) => setCustomFilename(e.target.value)}
-												className="h-full w-full min-w-0 bg-transparent text-sm text-base-content placeholder:text-base-content/40 focus:outline-none disabled:cursor-not-allowed"
-											/>
-											{hasCustomFilename && !isBusy && (
-												<button
-													type="button"
-													tabIndex={showOptions ? 0 : -1}
-													onClick={() => setCustomFilename("")}
-													aria-label="Limpiar nombre"
-													className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-base-content/50 hover:bg-base-300/70 hover:text-base-content"
-												>
-													<X className="h-3.5 w-3.5" />
-												</button>
-											)}
-											<span className="shrink-0 font-mono text-xs font-semibold text-primary">
-												{extensionPreview}
-											</span>
-										</label>
-									</div>
-								</div>
-							</div>
-						</div>
-					</div>
-				</div>
+				<DownloadOptionsPanel
+					idPrefix="web"
+					isOpen={showOptions}
+					disabled={isBusy}
+					extensionPreview={extensionPreview}
+					customFilename={customFilename}
+					options={optionsState}
+					showAudioQuality={mediaInfo?.extension?.toLowerCase() === "mp3"}
+					showRapidApiFlags={false}
+					onToggleOpen={() => setShowOptions((prev) => !prev)}
+					onCustomFilenameChange={setCustomFilename}
+					onOptionsChange={setOptionsState}
+				/>
 
 				{/* Primary CTA */}
 				<m.button
