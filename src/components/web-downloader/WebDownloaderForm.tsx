@@ -27,12 +27,19 @@ export function WebDownloaderForm() {
 	const hasCustomFilename = customFilename.trim().length > 0;
 	const showInvalidHint = hasText && url.trim().length > 8 && !parsedUrl.isValid;
 
-	// Consulta /fetch automáticamente cuando se pega un enlace válido de plataforma soportada
+	const isAndroid =
+		typeof window !== "undefined" &&
+		typeof window.AndroidDownloads?.saveToPublicDownloads === "function";
+
+	// En escritorio (yt-dlp) previsualizamos cualquier URL válida; en Android solo plataformas RapidAPI
+	const shouldFetchPreview =
+		parsedUrl.isValid && (!isAndroid || parsedUrl.isSupportedPlatform);
+
 	const {
 		info: mediaInfo,
 		isLoading: isLoadingInfo,
 		fetchError,
-	} = useWebMediaInfo(url, parsedUrl.isValid && parsedUrl.isSupportedPlatform);
+	} = useWebMediaInfo(url, shouldFetchPreview);
 
 	useEffect(() => {
 		setThumbFailed(false);
@@ -157,6 +164,7 @@ export function WebDownloaderForm() {
 											alt={mediaInfo.title}
 											loading="lazy"
 											decoding="async"
+											referrerPolicy="no-referrer"
 											onError={() => setThumbFailed(true)}
 											className="h-full w-full object-cover"
 										/>
@@ -245,7 +253,9 @@ export function WebDownloaderForm() {
 				<div className="flex items-center justify-between gap-2 px-1">
 					<span className="inline-flex items-center gap-1.5 text-xs font-semibold text-base-content/75">
 						<Globe className="h-3.5 w-3.5 text-primary" />
-						{parsedUrl.isValid ? parsedUrl.platform : "Redes soportadas"}
+						{parsedUrl.isValid
+							? (mediaInfo?.platform ?? parsedUrl.platform)
+							: "Redes soportadas"}
 					</span>
 
 					{parsedUrl.isValid ? (

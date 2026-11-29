@@ -5,6 +5,10 @@ use crate::downloader::api::{
     poll_conversion_progress,
 };
 use crate::downloader::control::{DownloadControl, DOWNLOAD_CANCELLED_ERR};
+#[cfg(desktop)]
+use crate::downloader::desktop_downloader::{
+    download_with_ytdlp, extract_metadata, DesktopDownloadRequest,
+};
 use crate::downloader::filesystem::{
     extension_for_format, resolve_unique_path, sanitize_filename, stream_download_to_disk,
 };
@@ -40,6 +44,46 @@ fn handle_download_err(app: &AppHandle, err: String) -> String {
     emit_and_fail(app, err)
 }
 
+#[cfg(desktop)]
+fn is_youtube_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("youtube.com") || lower.contains("youtu.be")
+}
+
+/// Construye un mensaje de error claro y accionable cuando fallan tanto `yt-dlp`
+/// como el respaldo `RapidAPI` (incluyendo sitios no permitidos o sin API Key).
+#[cfg(desktop)]
+fn compose_desktop_fallback_error(url: &str, ytdlp_err: &str, rapidapi_err: &str) -> String {
+    let rapid_lower = rapidapi_err.to_ascii_lowercase();
+
+    let rapid_reason = if rapid_lower.contains("rapid_youtube_downloader_key")
+        || rapid_lower.contains("api key")
+        || rapid_lower.contains("no está configurada")
+    {
+        "No disponible porque la API Key de RapidAPI no está configurada.".to_string()
+    } else if rapid_lower.contains("no se encontró un archivo descargable")
+        || rapid_lower.contains("unsupported")
+        || rapid_lower.contains("not supported")
+        || rapid_lower.contains("forbidden")
+        || rapid_lower.contains("403")
+        || rapid_lower.contains("400")
+        || rapid_lower.contains("422")
+        || rapid_lower.contains("not allowed")
+        || rapid_lower.contains("adult")
+        || rapid_lower.contains("nsfw")
+    {
+        format!(
+            "Este sitio o enlace no está permitido o no es compatible con RapidAPI ({rapidapi_err})."
+        )
+    } else {
+        rapidapi_err.to_string()
+    };
+
+    format!(
+        "No se pudo completar la operación para este enlace ({url}).\n• Motor local (yt-dlp): {ytdlp_err}\n• Respaldo (RapidAPI): {rapid_reason}"
+    )
+}
+
 #[tauri::command]
 pub async fn search_youtube_videos(
     query: String,
@@ -49,7 +93,7 @@ pub async fn search_youtube_videos(
 }
 
 #[tauri::command]
-pub async fn get_web_media_info(url: String) -> Result<WebMediaInfo, String> {
+pub async fn get_web_media_info(app: AppHandle, url: String) -> Result<WebMediaInfo, String> {
     let clean_url = url.trim();
     if clean_url.is_empty()
         || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
@@ -57,90 +101,103 @@ pub async fn get_web_media_info(url: String) -> Result<WebMediaInfo, String> {
         return Err("Ingresa una URL válida (http:// o https://).".to_string());
     }
 
-    let api_key = load_api_key()?;
-    let client = build_http_client()?;
-    fetch_web_media(&client, &api_key, clean_url).await
-}
-
-#[tauri::command]
-pub async fn start_web_download(
-    app: AppHandle,
-    control: State<'_, DownloadControl>,
-    url: String,
-    direct_url: Option<String>,
-    suggested_title: Option<String>,
-    extension: Option<String>,
-    custom_filename: Option<String>,
-) -> Result<String, String> {
-    control.reset();
-    let clean_url = url.trim().to_string();
-    if clean_url.is_empty()
-        || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
+    #[cfg(desktop)]
     {
-        return Err(emit_and_fail(
-            &app,
-            "Ingresa una URL válida (debe iniciar con http:// o https://).".to_string(),
-        ));
+        match extract_metadata(&app, clean_url).await {
+            Ok(meta) => {
+                let quality = meta
+                    .available_resolutions
+                    .first()
+                    .map(|height| format!("{height}p"));
+                return Ok(WebMediaInfo {
+                    platform: meta.platform,
+                    title: meta.title,
+                    author: meta.channel,
+                    duration_seconds: meta.duration_seconds,
+                    thumbnail_url: meta.thumbnail_url,
+                    download_url: meta.direct_url.unwrap_or_else(|| clean_url.to_string()),
+                    extension: meta.default_extension,
+                    quality,
+                });
+            }
+            Err(ytdlp_err) => {
+                eprintln!(
+                    "[desktop-downloader] yt-dlp falló al obtener metadatos ({clean_url}): {ytdlp_err}. Intentando respaldo RapidAPI..."
+                );
+                let rapid_res = async {
+                    let api_key = load_api_key()?;
+                    let client = build_http_client()?;
+                    fetch_web_media(&client, &api_key, clean_url).await
+                }
+                .await;
+
+                return match rapid_res {
+                    Ok(info) => Ok(info),
+                    Err(rapid_err) => Err(compose_desktop_fallback_error(
+                        clean_url,
+                        &ytdlp_err,
+                        &rapid_err,
+                    )),
+                };
+            }
+        }
     }
 
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        let api_key = load_api_key()?;
+        let client = build_http_client()?;
+        fetch_web_media(&client, &api_key, clean_url).await
+    }
+}
+
+/// Flujo RapidAPI para sitios web (usado directamente en Android y como respaldo en PC).
+async fn download_web_via_rapidapi(
+    app: &AppHandle,
+    control: &DownloadControl,
+    clean_url: &str,
+    direct_url: Option<&str>,
+    suggested_title: Option<&str>,
+    extension: Option<&str>,
+    custom_filename: Option<&str>,
+) -> Result<String, String> {
     let _ = app.emit(
         DOWNLOAD_PROGRESS_EVENT,
-        DownloadProgressEvent::starting("Obteniendo enlace de descarga..."),
+        DownloadProgressEvent::starting("Obteniendo enlace de descarga con RapidAPI..."),
     );
 
-    let client = match build_http_client() {
-        Ok(c) => c,
-        Err(e) => return Err(emit_and_fail(&app, e)),
-    };
+    let client = build_http_client()?;
 
     let (resolved_download_url, resolved_title, resolved_ext) = match direct_url
-        .as_deref()
         .map(str::trim)
-        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .filter(|u| (u.starts_with("http://") || u.starts_with("https://")) && *u != clean_url)
     {
         Some(cached_url) => (
             cached_url.to_string(),
-            suggested_title.clone(),
+            suggested_title.map(ToString::to_string),
             extension
-                .as_deref()
                 .map(|e| e.trim().trim_start_matches('.').to_lowercase())
                 .filter(|e| !e.is_empty())
                 .unwrap_or_else(|| "mp4".to_string()),
         ),
         None => {
-            let api_key = match load_api_key() {
-                Ok(k) => k,
-                Err(e) => return Err(emit_and_fail(&app, e)),
-            };
-
-            let info = match fetch_web_media(&client, &api_key, &clean_url).await {
-                Ok(i) => i,
-                Err(e) => return Err(emit_and_fail(&app, e)),
-            };
-
+            let api_key = load_api_key()?;
+            let info = fetch_web_media(&client, &api_key, clean_url).await?;
             (info.download_url, Some(info.title), info.extension)
         }
     };
 
-    let download_dir = match app.path().download_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            return Err(emit_and_fail(
-                &app,
-                format!("No se pudo obtener la carpeta de Descargas del sistema: {e}"),
-            ));
-        }
-    };
+    let download_dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("No se pudo obtener la carpeta de Descargas del sistema: {e}"))?;
 
-    if let Err(e) = tokio::fs::create_dir_all(&download_dir).await {
-        return Err(emit_and_fail(
-            &app,
-            format!("No se pudo preparar la carpeta de Descargas: {e}"),
-        ));
-    }
+    tokio::fs::create_dir_all(&download_dir)
+        .await
+        .map_err(|e| format!("No se pudo preparar la carpeta de Descargas: {e}"))?;
 
     let raw_name = custom_filename
-        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or(resolved_title.as_deref())
@@ -159,19 +216,15 @@ pub async fn start_web_download(
         ),
     );
 
-    let total_bytes = match stream_download_to_disk(
-        &app,
+    let total_bytes = stream_download_to_disk(
+        app,
         &client,
         &resolved_download_url,
         &dest_path,
         None,
-        &control,
+        control,
     )
-    .await
-    {
-        Ok(bytes) => bytes,
-        Err(e) => return Err(handle_download_err(&app, e)),
-    };
+    .await?;
 
     let final_path = dest_path.to_string_lossy().to_string();
     let final_name = dest_path
@@ -193,6 +246,113 @@ pub async fn start_web_download(
 }
 
 #[tauri::command]
+pub async fn start_web_download(
+    app: AppHandle,
+    control: State<'_, DownloadControl>,
+    url: String,
+    direct_url: Option<String>,
+    suggested_title: Option<String>,
+    extension: Option<String>,
+    custom_filename: Option<String>,
+    format: Option<String>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+) -> Result<String, String> {
+    control.reset();
+    let clean_url = url.trim().to_string();
+    if clean_url.is_empty()
+        || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
+    {
+        return Err(emit_and_fail(
+            &app,
+            "Ingresa una URL válida (debe iniciar con http:// o https://).".to_string(),
+        ));
+    }
+
+    #[cfg(desktop)]
+    {
+        let requested_format = format
+            .as_deref()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .unwrap_or("1080");
+
+        let ytdlp_res = download_with_ytdlp(
+            &app,
+            &control,
+            DesktopDownloadRequest {
+                url: &clean_url,
+                format: requested_format,
+                custom_filename: custom_filename.as_deref(),
+                suggested_title: suggested_title.as_deref(),
+                start_time: start_time.as_deref(),
+                end_time: end_time.as_deref(),
+            },
+        )
+        .await;
+
+        match ytdlp_res {
+            Ok(done) => return Ok(done.file_path),
+            Err(err) if err == DOWNLOAD_CANCELLED_ERR => {
+                return Err(handle_download_err(&app, err));
+            }
+            Err(ytdlp_err) => {
+                eprintln!(
+                    "[desktop-downloader] yt-dlp falló para '{clean_url}': {ytdlp_err}. Intentando respaldo RapidAPI..."
+                );
+                let _ = app.emit(
+                    DOWNLOAD_PROGRESS_EVENT,
+                    DownloadProgressEvent::starting(
+                        "yt-dlp no pudo descargar este enlace. Intentando respaldo con RapidAPI...",
+                    ),
+                );
+
+                match download_web_via_rapidapi(
+                    &app,
+                    &control,
+                    &clean_url,
+                    direct_url.as_deref(),
+                    suggested_title.as_deref(),
+                    extension.as_deref(),
+                    custom_filename.as_deref(),
+                )
+                .await
+                {
+                    Ok(path) => return Ok(path),
+                    Err(err) if err == DOWNLOAD_CANCELLED_ERR => {
+                        return Err(handle_download_err(&app, err));
+                    }
+                    Err(rapid_err) => {
+                        let combined =
+                            compose_desktop_fallback_error(&clean_url, &ytdlp_err, &rapid_err);
+                        return Err(emit_and_fail(&app, combined));
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(mobile)]
+    {
+        let _ = (format, start_time, end_time);
+        match download_web_via_rapidapi(
+            &app,
+            &control,
+            &clean_url,
+            direct_url.as_deref(),
+            suggested_title.as_deref(),
+            extension.as_deref(),
+            custom_filename.as_deref(),
+        )
+        .await
+        {
+            Ok(path) => Ok(path),
+            Err(err) => Err(handle_download_err(&app, err)),
+        }
+    }
+}
+
+#[tauri::command]
 pub async fn get_video_info(
     url: String,
     video_id: Option<String>,
@@ -209,7 +369,7 @@ pub async fn get_video_info(
 
 const ALLOWED_FORMATS: &[&str] = &["mp3", "720", "1080"];
 
-fn normalize_format(raw: &str) -> Option<&'static str> {
+fn normalize_rapidapi_format(raw: &str) -> Option<&'static str> {
     let trimmed = raw.trim();
     ALLOWED_FORMATS
         .iter()
@@ -223,64 +383,29 @@ fn emit_and_fail(app: &AppHandle, err: String) -> String {
     err
 }
 
-#[tauri::command]
-pub async fn start_download(
-    app: AppHandle,
-    control: State<'_, DownloadControl>,
-    url: String,
-    format: String,
-    custom_filename: Option<String>,
+/// Flujo RapidAPI para YouTube (usado directamente en Android y como respaldo en PC).
+async fn download_youtube_via_rapidapi(
+    app: &AppHandle,
+    control: &DownloadControl,
+    clean_url: &str,
+    clean_format: &str,
+    custom_filename: Option<&str>,
 ) -> Result<String, String> {
-    control.reset();
-    let clean_url = url.trim().to_string();
-
-    if clean_url.is_empty()
-        || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
-    {
-        return Err(emit_and_fail(
-            &app,
-            "Ingresa una URL de YouTube válida (debe iniciar con http:// o https://).".to_string(),
-        ));
-    }
-
-    let clean_format = match normalize_format(&format) {
-        Some(valid) => valid,
-        None => {
-            return Err(emit_and_fail(
-                &app,
-                format!(
-                    "Formato no soportado: '{}'. Usa mp3, 720 o 1080.",
-                    format.trim()
-                ),
-            ));
-        }
-    };
-
     let _ = app.emit(
         DOWNLOAD_PROGRESS_EVENT,
         DownloadProgressEvent::starting("Iniciando solicitud con RapidAPI..."),
     );
 
-    let api_key = match load_api_key() {
-        Ok(k) => k,
-        Err(e) => return Err(emit_and_fail(&app, e)),
-    };
-
-    let client = match build_http_client() {
-        Ok(c) => c,
-        Err(e) => return Err(emit_and_fail(&app, e)),
-    };
+    let api_key = load_api_key()?;
+    let client = build_http_client()?;
 
     // Paso 1: Iniciar conversión en RapidAPI
     let start_res = tokio::select! {
         _ = control.wait_for_cancel() => {
-            return Err(handle_download_err(&app, DOWNLOAD_CANCELLED_ERR.to_string()));
+            return Err(DOWNLOAD_CANCELLED_ERR.to_string());
         }
-        res = initiate_conversion(&client, &api_key, &clean_url, clean_format) => {
-            match res {
-                Ok(r) => r,
-                Err(e) => return Err(emit_and_fail(&app, e)),
-            }
+        res = initiate_conversion(&client, &api_key, clean_url, clean_format) => {
+            res?
         }
     };
 
@@ -293,31 +418,19 @@ pub async fn start_download(
     );
 
     // Paso 2: Polling cada 2.5s hasta obtener download_url
-    let ready_res = match poll_conversion_progress(&app, &client, &api_key, &start_res.id, &control).await {
-        Ok(res) => res,
-        Err(e) => return Err(handle_download_err(&app, e)),
-    };
+    let ready_res = poll_conversion_progress(app, &client, &api_key, &start_res.id, control).await?;
 
     // Paso 3: Resolver carpeta de Descargas y nombre de archivo sanitizado
-    let download_dir = match app.path().download_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            return Err(emit_and_fail(
-                &app,
-                format!("No se pudo obtener la carpeta de Descargas del sistema: {e}"),
-            ));
-        }
-    };
+    let download_dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("No se pudo obtener la carpeta de Descargas del sistema: {e}"))?;
 
-    if let Err(e) = tokio::fs::create_dir_all(&download_dir).await {
-        return Err(emit_and_fail(
-            &app,
-            format!("No se pudo preparar la carpeta de Descargas: {e}"),
-        ));
-    }
+    tokio::fs::create_dir_all(&download_dir)
+        .await
+        .map_err(|e| format!("No se pudo preparar la carpeta de Descargas: {e}"))?;
 
     let raw_name = custom_filename
-        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or(ready_res.title.as_deref())
@@ -330,22 +443,23 @@ pub async fn start_download(
 
     let _ = app.emit(
         DOWNLOAD_PROGRESS_EVENT,
-        DownloadProgressEvent::downloading("Descargando archivo en tu dispositivo...", Some(0.0), 0, None),
+        DownloadProgressEvent::downloading(
+            "Descargando archivo en tu dispositivo...",
+            Some(0.0),
+            0,
+            None,
+        ),
     );
 
-    let total_bytes = match stream_download_to_disk(
-        &app,
+    let total_bytes = stream_download_to_disk(
+        app,
         &client,
         &ready_res.download_url,
         &dest_path,
         None,
-        &control,
+        control,
     )
-    .await
-    {
-        Ok(bytes) => bytes,
-        Err(e) => return Err(handle_download_err(&app, e)),
-    };
+    .await?;
 
     let final_path = dest_path.to_string_lossy().to_string();
     let final_name = dest_path
@@ -364,4 +478,127 @@ pub async fn start_download(
     );
 
     Ok(final_path)
+}
+
+#[tauri::command]
+pub async fn start_download(
+    app: AppHandle,
+    control: State<'_, DownloadControl>,
+    url: String,
+    format: String,
+    custom_filename: Option<String>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+) -> Result<String, String> {
+    control.reset();
+    let clean_url = url.trim().to_string();
+
+    if clean_url.is_empty()
+        || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
+    {
+        return Err(emit_and_fail(
+            &app,
+            "Ingresa una URL válida (debe iniciar con http:// o https://).".to_string(),
+        ));
+    }
+
+    #[cfg(desktop)]
+    {
+        let ytdlp_res = download_with_ytdlp(
+            &app,
+            &control,
+            DesktopDownloadRequest {
+                url: &clean_url,
+                format: format.trim(),
+                custom_filename: custom_filename.as_deref(),
+                suggested_title: None,
+                start_time: start_time.as_deref(),
+                end_time: end_time.as_deref(),
+            },
+        )
+        .await;
+
+        match ytdlp_res {
+            Ok(done) => return Ok(done.file_path),
+            Err(err) if err == DOWNLOAD_CANCELLED_ERR => {
+                return Err(handle_download_err(&app, err));
+            }
+            Err(ytdlp_err) => {
+                eprintln!(
+                    "[desktop-downloader] yt-dlp falló para '{clean_url}': {ytdlp_err}. Intentando respaldo RapidAPI..."
+                );
+                let _ = app.emit(
+                    DOWNLOAD_PROGRESS_EVENT,
+                    DownloadProgressEvent::starting(
+                        "yt-dlp no pudo descargar este enlace. Intentando respaldo con RapidAPI...",
+                    ),
+                );
+
+                let fallback_res = if is_youtube_url(&clean_url) {
+                    let rapid_format = normalize_rapidapi_format(&format).unwrap_or("1080");
+                    download_youtube_via_rapidapi(
+                        &app,
+                        &control,
+                        &clean_url,
+                        rapid_format,
+                        custom_filename.as_deref(),
+                    )
+                    .await
+                } else {
+                    download_web_via_rapidapi(
+                        &app,
+                        &control,
+                        &clean_url,
+                        None,
+                        None,
+                        None,
+                        custom_filename.as_deref(),
+                    )
+                    .await
+                };
+
+                match fallback_res {
+                    Ok(path) => return Ok(path),
+                    Err(err) if err == DOWNLOAD_CANCELLED_ERR => {
+                        return Err(handle_download_err(&app, err));
+                    }
+                    Err(rapid_err) => {
+                        let combined =
+                            compose_desktop_fallback_error(&clean_url, &ytdlp_err, &rapid_err);
+                        return Err(emit_and_fail(&app, combined));
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(mobile)]
+    {
+        let _ = (start_time, end_time);
+        let clean_format = match normalize_rapidapi_format(&format) {
+            Some(valid) => valid,
+            None => {
+                return Err(emit_and_fail(
+                    &app,
+                    format!(
+                        "Formato no soportado: '{}'. Usa mp3, 720 o 1080.",
+                        format.trim()
+                    ),
+                ));
+            }
+        };
+
+        match download_youtube_via_rapidapi(
+            &app,
+            &control,
+            &clean_url,
+            clean_format,
+            custom_filename.as_deref(),
+        )
+        .await
+        {
+            Ok(path) => Ok(path),
+            Err(err) => Err(handle_download_err(&app, err)),
+        }
+    }
 }
