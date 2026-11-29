@@ -7,8 +7,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::downloader::control::{DownloadControl, DOWNLOAD_CANCELLED_ERR};
 use crate::downloader::models::{
-    DownloadProgressEvent, ProgressResponse, StartConversionResponse, VideoMetadata,
-    DOWNLOAD_PROGRESS_EVENT,
+    validate_trim_range, DownloadOptions, DownloadProgressEvent, ProgressResponse,
+    StartConversionResponse, VideoMetadata, DOWNLOAD_PROGRESS_EVENT,
 };
 
 const OEMBED_ENDPOINT: &str = "https://www.youtube.com/oembed";
@@ -231,19 +231,73 @@ fn build_rapidapi_headers(api_key: &str) -> Result<HeaderMap, String> {
     Ok(headers)
 }
 
+/// BUILDS THE QUERY PARAMETERS SENT TO RAPIDAPI /AJAX/DOWNLOAD.PHP, INCLUDING OPTIONAL QUALITY,
+/// TRIMMING (IN SECONDS), AUDIO LANGUAGE, EXTRA INFO, AND EXTENDED DURATION FLAGS.
+fn build_rapidapi_download_query(
+    url: &str,
+    format: &str,
+    options: Option<&DownloadOptions>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut query: Vec<(String, String)> = vec![
+        ("url".to_string(), url.to_string()),
+        ("format".to_string(), format.to_string()),
+    ];
+
+    let Some(opts) = options else {
+        return Ok(query);
+    };
+
+    if format.eq_ignore_ascii_case("mp3") {
+        if let Some(kbps) = opts.audio_quality {
+            let clamped = kbps.clamp(64, 320);
+            query.push(("audio_quality".to_string(), clamped.to_string()));
+        }
+    }
+
+    let (start_secs, end_secs) =
+        validate_trim_range(opts.start_time.as_deref(), opts.end_time.as_deref())?;
+    if let Some(start) = start_secs {
+        query.push(("start_time".to_string(), (start.floor() as u64).to_string()));
+    }
+    if let Some(end) = end_secs {
+        query.push(("end_time".to_string(), (end.ceil() as u64).to_string()));
+    }
+
+    if let Some(lang) = opts
+        .audio_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        query.push(("audio_language".to_string(), lang.to_ascii_lowercase()));
+    }
+
+    if opts.add_info == Some(true) {
+        query.push(("add_info".to_string(), "1".to_string()));
+    }
+
+    if opts.allow_extended_duration == Some(true) {
+        query.push(("allow_extended_duration".to_string(), "1".to_string()));
+    }
+
+    Ok(query)
+}
+
 /// STEP 1: ASKS RAPIDAPI TO START CONVERTING THE VIDEO OR AUDIO AND RETURNS THE JOB ID.
 pub async fn initiate_conversion(
     client: &Client,
     api_key: &str,
     url: &str,
     format: &str,
+    options: Option<&DownloadOptions>,
 ) -> Result<ConversionStartResult, String> {
     let headers = build_rapidapi_headers(api_key)?;
+    let query_params = build_rapidapi_download_query(url, format, options)?;
 
     let request = client
         .get(DOWNLOAD_ENDPOINT)
         .headers(headers)
-        .query(&[("url", url), ("format", format)])
+        .query(&query_params)
         .build()
         .map_err(|e| format!("Error construyendo la petición de descarga: {e}"))?;
 

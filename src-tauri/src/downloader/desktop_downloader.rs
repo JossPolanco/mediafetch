@@ -15,12 +15,14 @@ use tauri_plugin_shell::ShellExt;
 
 use crate::downloader::control::{DownloadControl, DOWNLOAD_CANCELLED_ERR};
 use crate::downloader::filesystem::{resolve_unique_path, sanitize_filename};
-use crate::downloader::models::{DownloadProgressEvent, DOWNLOAD_PROGRESS_EVENT};
+use crate::downloader::metadata_tags::write_mp3_id3_tags;
+use crate::downloader::models::{
+    validate_trim_range, DownloadProgressEvent, MediaMetadataTags, DOWNLOAD_PROGRESS_EVENT,
+};
 use crate::downloader::web_api::detect_platform_name;
 
 /// BASE NAMES OF THE EXTERNAL TOOLS CONFIGURED IN TAURI.CONF.JSON.
 pub const YT_DLP_SIDECAR: &str = "yt-dlp";
-#[allow(dead_code)]
 pub const FFMPEG_SIDECAR: &str = "ffmpeg";
 
 const FINAL_PATH_MARKER: &str = "__FINAL_PATH__:";
@@ -47,10 +49,16 @@ pub struct DesktopDownloadRequest<'a> {
     pub format: &'a str,
     pub custom_filename: Option<&'a str>,
     pub suggested_title: Option<&'a str>,
+    /// OPTIONAL MP3 BITRATE IN KBPS (64 TO 320).
+    pub audio_quality: Option<u16>,
+    /// OPTIONAL PREFERRED AUDIO LANGUAGE FOR MULTI-LANGUAGE VIDEOS (FOR EXAMPLE: "ES", "EN").
+    pub audio_language: Option<&'a str>,
     /// OPTIONAL START TIME TO TRIM THE VIDEO OR AUDIO (FOR EXAMPLE: "0:45" OR "00:01:30").
     pub start_time: Option<&'a str>,
     /// OPTIONAL END TIME TO TRIM THE VIDEO OR AUDIO (FOR EXAMPLE: "1:45" OR "00:03:00").
     pub end_time: Option<&'a str>,
+    /// OPTIONAL CUSTOM METADATA TAGS (TITLE, ARTIST, ALBUM, TRACK NUMBER, YEAR, GENRE).
+    pub metadata: Option<&'a MediaMetadataTags>,
 }
 
 /// INFORMATION ABOUT THE FINAL FILE AFTER A SUCCESSFUL YT-DLP DOWNLOAD.
@@ -81,52 +89,23 @@ fn resolve_ffmpeg_location() -> Option<PathBuf> {
     None
 }
 
-/// CHECKS THAT A TRIM TIME IS WRITTEN CORRECTLY (FOR EXAMPLE: "45", "0:45", OR "01:23:45").
-fn sanitize_trim_timestamp(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("El tiempo de recorte no puede estar vacío.".to_string());
-    }
-
-    let valid_chars = trimmed
-        .chars()
-        .all(|c| c.is_ascii_digit() || c == ':' || c == '.');
-    if !valid_chars || !trimmed.chars().any(|c| c.is_ascii_digit()) {
-        return Err(format!(
-            "Formato de tiempo de recorte inválido: '{trimmed}'. Usa formato MM:SS o HH:MM:SS (ej. 0:45)."
-        ));
-    }
-
-    let parts: Vec<&str> = trimmed.split(':').collect();
-    if parts.len() > 3 || parts.iter().any(|p| p.is_empty()) {
-        return Err(format!(
-            "Formato de tiempo de recorte inválido: '{trimmed}'. Usa formato MM:SS o HH:MM:SS (ej. 0:45)."
-        ));
-    }
-
-    Ok(trimmed.to_string())
-}
-
 /// CREATES THE TRIM ARGUMENT FOR YT-DLP WHEN THE USER PROVIDES A START OR END TIME.
 fn build_download_section_arg(
     start_time: Option<&str>,
     end_time: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let start = start_time
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(sanitize_trim_timestamp)
-        .transpose()?;
-    let end = end_time
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(sanitize_trim_timestamp)
-        .transpose()?;
+    let (start_secs, end_secs) = validate_trim_range(start_time, end_time)?;
+    let start_clean = start_time.map(str::trim).filter(|s| !s.is_empty());
+    let end_clean = end_time.map(str::trim).filter(|s| !s.is_empty());
 
-    match (start, end) {
-        (Some(s), Some(e)) => Ok(Some(format!("*{s}-{e}"))),
-        (Some(s), None) => Ok(Some(format!("*{s}-inf"))),
-        (None, Some(e)) => Ok(Some(format!("*0:00-{e}"))),
+    match (start_secs, end_secs) {
+        (Some(_), Some(_)) => Ok(Some(format!(
+            "*{}-{}",
+            start_clean.unwrap_or("0:00"),
+            end_clean.unwrap_or("inf")
+        ))),
+        (Some(_), None) => Ok(Some(format!("*{}-inf", start_clean.unwrap_or("0:00")))),
+        (None, Some(_)) => Ok(Some(format!("*0:00-{}", end_clean.unwrap_or("inf")))),
         (None, None) => Ok(None),
     }
 }
@@ -149,16 +128,23 @@ fn resolve_format_spec(raw_format: &str) -> (bool, Option<u32>, &'static str) {
     (false, Some(1080), "mp4")
 }
 
-/// PREPARES ALL COMMAND-LINE OPTIONS FOR YT-DLP BASED ON FORMAT, TRIM TIMES, AND OUTPUT PATH.
+/// PREPARES ALL COMMAND-LINE OPTIONS FOR YT-DLP BASED ON FORMAT, BITRATE, LANGUAGE, TRIM TIMES, AND OUTPUT PATH.
 fn build_ytdlp_download_args(
     url: &str,
     format: &str,
     output_template: &Path,
     ffmpeg_location: Option<&Path>,
+    audio_quality: Option<u16>,
+    audio_language: Option<&str>,
     start_time: Option<&str>,
     end_time: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let (is_mp3, max_height, _) = resolve_format_spec(format);
+    let clean_lang = audio_language
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .map(str::to_ascii_lowercase);
+
     let mut args: Vec<String> = vec![
         "--no-warnings".to_string(),
         "--no-playlist".to_string(),
@@ -175,18 +161,34 @@ fn build_ytdlp_download_args(
     }
 
     if is_mp3 {
+        let quality_arg = match audio_quality {
+            Some(kbps) => format!("{}K", kbps.clamp(64, 320)),
+            None => "0".to_string(),
+        };
+        if let Some(lang) = &clean_lang {
+            args.extend([
+                "-f".to_string(),
+                format!("bestaudio[language^={lang}]/bestaudio/best"),
+            ]);
+        }
         args.extend([
             "-x".to_string(),
             "--audio-format".to_string(),
             "mp3".to_string(),
             "--audio-quality".to_string(),
-            "0".to_string(),
+            quality_arg,
         ]);
     } else {
         let height = max_height.unwrap_or(1080);
-        let selector = format!(
-            "bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}][ext=mp4]/best[ext=mp4]/best"
-        );
+        let selector = if let Some(lang) = &clean_lang {
+            format!(
+                "bestvideo[height<={height}][ext=mp4]+bestaudio[language^={lang}][ext=m4a]/bestvideo[height<={height}]+bestaudio[language^={lang}]/bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}][ext=mp4]/best[ext=mp4]/best"
+            )
+        } else {
+            format!(
+                "bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={height}]+bestaudio/best[height<={height}][ext=mp4]/best[ext=mp4]/best"
+            )
+        };
         args.extend([
             "-f".to_string(),
             selector,
@@ -463,6 +465,101 @@ pub async fn extract_metadata(
     })
 }
 
+/// APPLIES CUSTOM METADATA TAGS TO A DESKTOP DOWNLOADED FILE.
+/// USES PURE-RUST ID3V2.3 FOR MP3 AND FAST LOSSLESS FFMPEG REMUXING (-C COPY) FOR VIDEO CONTAINERS.
+async fn apply_desktop_metadata_tags(
+    app: &AppHandle,
+    file_path: &Path,
+    tags: &MediaMetadataTags,
+) -> Result<(), String> {
+    if tags.is_empty() {
+        return Ok(());
+    }
+
+    let ext = file_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if ext == "mp3" {
+        write_mp3_id3_tags(file_path, tags).await?;
+        return Ok(());
+    }
+
+    let parent = file_path
+        .parent()
+        .ok_or_else(|| "No se pudo determinar la carpeta del archivo para escribir metadatos.".to_string())?;
+    let stem = file_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("media");
+    let temp_ext = if ext.is_empty() { "mp4" } else { ext.as_str() };
+    let temp_path = parent.join(format!("{stem}.meta_tmp.{temp_ext}"));
+
+    let mut args: Vec<String> = vec![
+        "-y".to_string(),
+        "-i".to_string(),
+        file_path.to_string_lossy().to_string(),
+        "-c".to_string(),
+        "copy".to_string(),
+        "-map_metadata".to_string(),
+        "0".to_string(),
+    ];
+
+    let pairs: [(&str, Option<&str>); 6] = [
+        ("title", tags.title.as_deref()),
+        ("artist", tags.artist.as_deref()),
+        ("album", tags.album.as_deref()),
+        ("track", tags.track_number.as_deref()),
+        ("date", tags.year.as_deref()),
+        ("genre", tags.genre.as_deref()),
+    ];
+
+    for (key, raw_val) in pairs {
+        if let Some(clean) = raw_val.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("-metadata".to_string());
+            args.push(format!("{key}={clean}"));
+        }
+    }
+
+    if temp_ext == "mp4" || temp_ext == "m4a" || temp_ext == "mov" {
+        args.extend(["-movflags".to_string(), "+faststart".to_string()]);
+    }
+
+    args.push(temp_path.to_string_lossy().to_string());
+
+    let cmd = app.shell().sidecar(FFMPEG_SIDECAR).map_err(|e| {
+        format!("No se pudo inicializar FFmpeg para escribir metadatos: {e}")
+    })?;
+
+    let output = cmd
+        .args(&args)
+        .output()
+        .await
+        .map_err(|e| format!("Error ejecutando FFmpeg para escribir metadatos: {e}"))?;
+
+    if !output.status.success() {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail: String = stderr.trim().chars().take(200).collect();
+        return Err(format!("FFmpeg no pudo aplicar los metadatos al archivo: {detail}"));
+    }
+
+    if let Err(e) = tokio::fs::rename(&temp_path, file_path).await {
+        // ON WINDOWS, RENAME OVER AN EXISTING FILE CAN FAIL, SO REMOVE AND RENAME SAFELY
+        let _ = tokio::fs::remove_file(file_path).await;
+        tokio::fs::rename(&temp_path, file_path)
+            .await
+            .map_err(|e2| {
+                let _ = std::fs::remove_file(&temp_path);
+                format!("No se pudo reemplazar el archivo con los nuevos metadatos ({e} / {e2}).")
+            })?;
+    }
+
+    Ok(())
+}
+
 /// DELETES INCOMPLETE TEMPORARY FILES (.PART, .YTDL) IF THE DOWNLOAD IS CANCELLED OR FAILS.
 async fn cleanup_partial_files(download_dir: &Path, stem_prefix: &str) {
     let Ok(mut entries) = tokio::fs::read_dir(download_dir).await else {
@@ -539,6 +636,8 @@ pub async fn download_with_ytdlp(
         req.format,
         &output_template,
         ffmpeg_location.as_deref(),
+        req.audio_quality,
+        req.audio_language,
         req.start_time,
         req.end_time,
     )?;
@@ -681,6 +780,17 @@ pub async fn download_with_ytdlp(
                 .to_string()
         })?;
 
+    // APPLY CUSTOM METADATA TAGS IF THE USER PROVIDED ANY (MP3 VIA ID3V2.3, VIDEO VIA FFMPEG)
+    if let Some(tags) = req.metadata.filter(|t| !t.is_empty()) {
+        let _ = app.emit(
+            DOWNLOAD_PROGRESS_EVENT,
+            DownloadProgressEvent::converting("Aplicando metadatos personalizados...", Some(99.0)),
+        );
+        if let Err(e) = apply_desktop_metadata_tags(app, &final_path_buf, tags).await {
+            eprintln!("[desktop-downloader] Advertencia al aplicar metadatos: {e}");
+        }
+    }
+
     let total_bytes = tokio::fs::metadata(&final_path_buf)
         .await
         .map(|m| m.len())
@@ -735,6 +845,8 @@ mod tests {
             "mp3",
             Path::new("C:/Downloads/song.%(ext)s"),
             None,
+            Some(192),
+            Some("es"),
             Some("0:45"),
             Some("1:45"),
         )
@@ -744,7 +856,8 @@ mod tests {
         assert!(args.contains(&"--audio-format".to_string()));
         assert!(args.contains(&"mp3".to_string()));
         assert!(args.contains(&"--audio-quality".to_string()));
-        assert!(args.contains(&"0".to_string()));
+        assert!(args.contains(&"192K".to_string()));
+        assert!(args.iter().any(|a| a.contains("language^=es")));
         assert!(args.contains(&"--download-sections".to_string()));
         assert!(args.contains(&"*0:45-1:45".to_string()));
     }
@@ -755,6 +868,8 @@ mod tests {
             "https://example.com/video",
             "1080",
             Path::new("C:/Downloads/video.%(ext)s"),
+            None,
+            None,
             None,
             None,
             None,
@@ -773,5 +888,8 @@ mod tests {
     fn rejects_invalid_trim_timestamp() {
         let err = build_download_section_arg(Some("invalid!"), Some("1:45")).unwrap_err();
         assert!(err.contains("Formato de tiempo de recorte inválido"));
+
+        let inverted = build_download_section_arg(Some("2:00"), Some("1:00")).unwrap_err();
+        assert!(inverted.contains("debe ser mayor"));
     }
 }

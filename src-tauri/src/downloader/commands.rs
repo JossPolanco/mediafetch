@@ -12,8 +12,10 @@ use crate::downloader::desktop_downloader::{
 use crate::downloader::filesystem::{
     extension_for_format, resolve_unique_path, sanitize_filename, stream_download_to_disk,
 };
+use crate::downloader::metadata_tags::write_mp3_id3_tags;
 use crate::downloader::models::{
-    DownloadProgressEvent, VideoMetadata, YouTubeSearchItem, DOWNLOAD_PROGRESS_EVENT,
+    DownloadOptions, DownloadProgressEvent, MediaMetadataTags, VideoMetadata, YouTubeSearchItem,
+    DOWNLOAD_PROGRESS_EVENT,
 };
 use crate::downloader::web_api::{fetch_web_media, WebMediaInfo};
 use crate::downloader::youtube_search::search_youtube;
@@ -152,6 +154,43 @@ pub async fn get_web_media_info(app: AppHandle, url: String) -> Result<WebMediaI
     }
 }
 
+/// MERGES OPTIONAL STANDALONE START/END TRIM FIELDS WITH THE STRUCTURED OPTIONS OBJECT.
+fn merge_download_options(
+    options: Option<DownloadOptions>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+) -> DownloadOptions {
+    let mut merged = options.unwrap_or_default();
+    if merged.start_time.is_none() {
+        merged.start_time = start_time;
+    }
+    if merged.end_time.is_none() {
+        merged.end_time = end_time;
+    }
+    merged
+}
+
+/// APPLIES LOCAL ID3V2.3 METADATA TAGS TO AN MP3 FILE AFTER DOWNLOADING VIA RAPIDAPI.
+async fn apply_local_mp3_metadata_if_needed(
+    dest_path: &std::path::Path,
+    metadata: Option<&MediaMetadataTags>,
+) {
+    let Some(tags) = metadata.filter(|t| !t.is_empty()) else {
+        return;
+    };
+
+    let is_mp3 = dest_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+
+    if is_mp3 {
+        if let Err(e) = write_mp3_id3_tags(dest_path, tags).await {
+            eprintln!("[downloader] Advertencia al escribir etiquetas ID3 en MP3: {e}");
+        }
+    }
+}
+
 /// DOWNLOADS MEDIA FROM GENERAL WEBSITES USING RAPIDAPI (USED DIRECTLY ON ANDROID AND AS A BACKUP ON PC).
 async fn download_web_via_rapidapi(
     app: &AppHandle,
@@ -161,6 +200,7 @@ async fn download_web_via_rapidapi(
     suggested_title: Option<&str>,
     extension: Option<&str>,
     custom_filename: Option<&str>,
+    metadata: Option<&MediaMetadataTags>,
 ) -> Result<String, String> {
     let _ = app.emit(
         DOWNLOAD_PROGRESS_EVENT,
@@ -226,6 +266,8 @@ async fn download_web_via_rapidapi(
     )
     .await?;
 
+    apply_local_mp3_metadata_if_needed(&dest_path, metadata).await;
+
     let final_path = dest_path.to_string_lossy().to_string();
     let final_name = dest_path
         .file_name()
@@ -257,6 +299,7 @@ pub async fn start_web_download(
     format: Option<String>,
     start_time: Option<String>,
     end_time: Option<String>,
+    options: Option<DownloadOptions>,
 ) -> Result<String, String> {
     control.reset();
     let clean_url = url.trim().to_string();
@@ -268,6 +311,8 @@ pub async fn start_web_download(
             "Ingresa una URL válida (debe iniciar con http:// o https://).".to_string(),
         ));
     }
+
+    let merged_options = merge_download_options(options, start_time, end_time);
 
     #[cfg(desktop)]
     {
@@ -285,8 +330,11 @@ pub async fn start_web_download(
                 format: requested_format,
                 custom_filename: custom_filename.as_deref(),
                 suggested_title: suggested_title.as_deref(),
-                start_time: start_time.as_deref(),
-                end_time: end_time.as_deref(),
+                audio_quality: merged_options.audio_quality,
+                audio_language: merged_options.audio_language.as_deref(),
+                start_time: merged_options.start_time.as_deref(),
+                end_time: merged_options.end_time.as_deref(),
+                metadata: merged_options.metadata.as_ref(),
             },
         )
         .await;
@@ -315,6 +363,7 @@ pub async fn start_web_download(
                     suggested_title.as_deref(),
                     extension.as_deref(),
                     custom_filename.as_deref(),
+                    merged_options.metadata.as_ref(),
                 )
                 .await
                 {
@@ -334,7 +383,7 @@ pub async fn start_web_download(
 
     #[cfg(mobile)]
     {
-        let _ = (format, start_time, end_time);
+        let _ = format;
         match download_web_via_rapidapi(
             &app,
             &control,
@@ -343,6 +392,7 @@ pub async fn start_web_download(
             suggested_title.as_deref(),
             extension.as_deref(),
             custom_filename.as_deref(),
+            merged_options.metadata.as_ref(),
         )
         .await
         {
@@ -390,6 +440,7 @@ async fn download_youtube_via_rapidapi(
     clean_url: &str,
     clean_format: &str,
     custom_filename: Option<&str>,
+    options: Option<&DownloadOptions>,
 ) -> Result<String, String> {
     let _ = app.emit(
         DOWNLOAD_PROGRESS_EVENT,
@@ -404,7 +455,7 @@ async fn download_youtube_via_rapidapi(
         _ = control.wait_for_cancel() => {
             return Err(DOWNLOAD_CANCELLED_ERR.to_string());
         }
-        res = initiate_conversion(&client, &api_key, clean_url, clean_format) => {
+        res = initiate_conversion(&client, &api_key, clean_url, clean_format, options) => {
             res?
         }
     };
@@ -461,6 +512,8 @@ async fn download_youtube_via_rapidapi(
     )
     .await?;
 
+    apply_local_mp3_metadata_if_needed(&dest_path, options.and_then(|o| o.metadata.as_ref())).await;
+
     let final_path = dest_path.to_string_lossy().to_string();
     let final_name = dest_path
         .file_name()
@@ -489,6 +542,7 @@ pub async fn start_download(
     custom_filename: Option<String>,
     start_time: Option<String>,
     end_time: Option<String>,
+    options: Option<DownloadOptions>,
 ) -> Result<String, String> {
     control.reset();
     let clean_url = url.trim().to_string();
@@ -502,6 +556,8 @@ pub async fn start_download(
         ));
     }
 
+    let merged_options = merge_download_options(options, start_time, end_time);
+
     #[cfg(desktop)]
     {
         let ytdlp_res = download_with_ytdlp(
@@ -512,8 +568,11 @@ pub async fn start_download(
                 format: format.trim(),
                 custom_filename: custom_filename.as_deref(),
                 suggested_title: None,
-                start_time: start_time.as_deref(),
-                end_time: end_time.as_deref(),
+                audio_quality: merged_options.audio_quality,
+                audio_language: merged_options.audio_language.as_deref(),
+                start_time: merged_options.start_time.as_deref(),
+                end_time: merged_options.end_time.as_deref(),
+                metadata: merged_options.metadata.as_ref(),
             },
         )
         .await;
@@ -542,6 +601,7 @@ pub async fn start_download(
                         &clean_url,
                         rapid_format,
                         custom_filename.as_deref(),
+                        Some(&merged_options),
                     )
                     .await
                 } else {
@@ -553,6 +613,7 @@ pub async fn start_download(
                         None,
                         None,
                         custom_filename.as_deref(),
+                        merged_options.metadata.as_ref(),
                     )
                     .await
                 };
@@ -574,7 +635,6 @@ pub async fn start_download(
 
     #[cfg(mobile)]
     {
-        let _ = (start_time, end_time);
         let clean_format = match normalize_rapidapi_format(&format) {
             Some(valid) => valid,
             None => {
@@ -594,6 +654,7 @@ pub async fn start_download(
             &clean_url,
             clean_format,
             custom_filename.as_deref(),
+            Some(&merged_options),
         )
         .await
         {

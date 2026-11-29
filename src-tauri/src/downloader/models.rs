@@ -3,6 +3,139 @@ use serde_json::Value;
 
 pub const DOWNLOAD_PROGRESS_EVENT: &str = "download-progress";
 
+/// OPTIONAL METADATA TAGS THAT THE USER CAN CUSTOMIZE FOR THE DOWNLOADED FILE.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaMetadataTags {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub track_number: Option<String>,
+    pub year: Option<String>,
+    pub genre: Option<String>,
+}
+
+impl MediaMetadataTags {
+    /// RETURNS TRUE WHEN NO METADATA FIELDS WERE PROVIDED BY THE USER.
+    pub fn is_empty(&self) -> bool {
+        [
+            self.title.as_deref(),
+            self.artist.as_deref(),
+            self.album.as_deref(),
+            self.track_number.as_deref(),
+            self.year.as_deref(),
+            self.genre.as_deref(),
+        ]
+        .iter()
+        .all(|val| val.map(str::trim).unwrap_or("").is_empty())
+    }
+}
+
+/// OPTIONAL DOWNLOAD SETTINGS FOR BITRATE, TRIMMING, RAPIDAPI FLAGS, AND CUSTOM METADATA.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadOptions {
+    /// MP3 BITRATE IN KBPS (64 TO 320, DEFAULT 320).
+    pub audio_quality: Option<u16>,
+    /// OPTIONAL START TIME TO TRIM THE OUTPUT (FOR EXAMPLE: "45", "0:45", OR "00:01:30").
+    pub start_time: Option<String>,
+    /// OPTIONAL END TIME TO TRIM THE OUTPUT (FOR EXAMPLE: "105", "1:45", OR "00:03:00").
+    pub end_time: Option<String>,
+    /// OPTIONAL AUDIO TRACK LANGUAGE FOR MULTI-LANGUAGE VIDEOS (FOR EXAMPLE: "EN", "ES", "DE").
+    pub audio_language: Option<String>,
+    /// IF TRUE, SENDS ADD_INFO=1 TO RAPIDAPI TO INCLUDE EXTRA VIDEO METADATA.
+    pub add_info: Option<bool>,
+    /// IF TRUE, SENDS ALLOW_EXTENDED_DURATION=1 TO RAPIDAPI TO ALLOW LONGER VIDEOS.
+    pub allow_extended_duration: Option<bool>,
+    /// OPTIONAL CUSTOM METADATA TAGS (TITLE, ARTIST, ALBUM, TRACK NUMBER, YEAR, GENRE).
+    pub metadata: Option<MediaMetadataTags>,
+}
+
+/// CONVERTS A TIME STRING ("45", "0:45", "01:02:03") INTO TOTAL SECONDS AND VALIDATES ITS FORMAT.
+pub fn parse_timestamp_to_seconds(raw: &str) -> Result<f64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("El tiempo de recorte no puede estar vacío.".to_string());
+    }
+
+    let valid_chars = trimmed
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == ':' || c == '.');
+    if !valid_chars || !trimmed.chars().any(|c| c.is_ascii_digit()) {
+        return Err(format!(
+            "Formato de tiempo de recorte inválido: '{trimmed}'. Usa segundos (ej. 45) o MM:SS / HH:MM:SS (ej. 0:45)."
+        ));
+    }
+
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    if parts.len() > 3 || parts.iter().any(|p| p.is_empty()) {
+        return Err(format!(
+            "Formato de tiempo de recorte inválido: '{trimmed}'. Usa segundos (ej. 45) o MM:SS / HH:MM:SS (ej. 0:45)."
+        ));
+    }
+
+    let total_secs = match parts.as_slice() {
+        [s] => s.parse::<f64>().map_err(|_| {
+            format!("Tiempo de recorte inválido: '{trimmed}'.")
+        })?,
+        [m, s] => {
+            let mins = m.parse::<u64>().map_err(|_| {
+                format!("Minutos inválidos en el tiempo de recorte: '{trimmed}'.")
+            })?;
+            let secs = s.parse::<f64>().map_err(|_| {
+                format!("Segundos inválidos en el tiempo de recorte: '{trimmed}'.")
+            })?;
+            (mins as f64) * 60.0 + secs
+        }
+        [h, m, s] => {
+            let hours = h.parse::<u64>().map_err(|_| {
+                format!("Horas inválidas en el tiempo de recorte: '{trimmed}'.")
+            })?;
+            let mins = m.parse::<u64>().map_err(|_| {
+                format!("Minutos inválidos en el tiempo de recorte: '{trimmed}'.")
+            })?;
+            let secs = s.parse::<f64>().map_err(|_| {
+                format!("Segundos inválidos en el tiempo de recorte: '{trimmed}'.")
+            })?;
+            (hours as f64) * 3600.0 + (mins as f64) * 60.0 + secs
+        }
+        _ => unreachable!(),
+    };
+
+    if !total_secs.is_finite() || total_secs < 0.0 {
+        return Err(format!("Tiempo de recorte inválido: '{trimmed}'."));
+    }
+
+    Ok(total_secs)
+}
+
+/// VALIDATES AN OPTIONAL START/END TRIM PAIR AND RETURNS BOTH TIMES IN SECONDS.
+pub fn validate_trim_range(
+    start_time: Option<&str>,
+    end_time: Option<&str>,
+) -> Result<(Option<f64>, Option<f64>), String> {
+    let start = start_time
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(parse_timestamp_to_seconds)
+        .transpose()?;
+    let end = end_time
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(parse_timestamp_to_seconds)
+        .transpose()?;
+
+    if let (Some(s), Some(e)) = (start, end) {
+        if e <= s {
+            return Err(
+                "El tiempo de fin del recorte debe ser mayor que el tiempo de inicio.".to_string(),
+            );
+        }
+    }
+
+    Ok((start, end))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoMetadata {

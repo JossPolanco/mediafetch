@@ -4,6 +4,7 @@ pub mod control;
 #[cfg(desktop)]
 pub mod desktop_downloader;
 pub mod filesystem;
+pub mod metadata_tags;
 pub mod models;
 pub mod mp4_fix;
 pub mod web_api;
