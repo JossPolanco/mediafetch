@@ -5,6 +5,13 @@ use tokio::sync::Notify;
 
 pub const DOWNLOAD_CANCELLED_ERR: &str = "__DOWNLOAD_CANCELLED__";
 
+/// SIGNAL RETURNED WHEN A DOWNLOAD IS PAUSED OR CANCELLED BY THE USER.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseOrCancel {
+    Paused,
+    Cancelled,
+}
+
 #[derive(Default)]
 pub struct DownloadControl {
     cancelled: AtomicBool,
@@ -51,6 +58,21 @@ impl DownloadControl {
             let notified = self.notify.notified();
             if self.is_cancelled() {
                 return;
+            }
+            notified.await;
+        }
+    }
+
+    /// WAITS UNTIL THE USER CLICKS EITHER THE PAUSE OR CANCEL BUTTON.
+    #[allow(dead_code)]
+    pub async fn wait_for_pause_or_cancel(&self) -> PauseOrCancel {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return PauseOrCancel::Cancelled;
+            }
+            if self.is_paused() {
+                return PauseOrCancel::Paused;
             }
             notified.await;
         }

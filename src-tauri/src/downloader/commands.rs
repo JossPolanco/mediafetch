@@ -12,9 +12,9 @@ use crate::downloader::desktop_downloader::{
 use crate::downloader::filesystem::{
     extension_for_format, resolve_unique_path, sanitize_filename, stream_download_to_disk,
 };
-use crate::downloader::metadata_tags::write_mp3_id3_tags;
+use crate::downloader::metadata_tags::{fetch_cover_art, write_mp3_id3_tags};
 use crate::downloader::models::{
-    DownloadOptions, DownloadProgressEvent, MediaMetadataTags, VideoMetadata, YouTubeSearchItem,
+    DownloadOptions, DownloadProgressEvent, VideoMetadata, YouTubeSearchItem,
     DOWNLOAD_PROGRESS_EVENT,
 };
 use crate::downloader::web_api::{fetch_web_media, WebMediaInfo};
@@ -170,12 +170,13 @@ fn merge_download_options(
     merged
 }
 
-/// APPLIES LOCAL ID3V2.3 METADATA TAGS TO AN MP3 FILE AFTER DOWNLOADING VIA RAPIDAPI.
+/// APPLIES LOCAL ID3V2.3 METADATA TAGS AND OPTIONAL COVER ART TO AN MP3 FILE AFTER RAPIDAPI DOWNLOAD.
 async fn apply_local_mp3_metadata_if_needed(
+    client: &reqwest::Client,
     dest_path: &std::path::Path,
-    metadata: Option<&MediaMetadataTags>,
+    options: Option<&DownloadOptions>,
 ) {
-    let Some(tags) = metadata.filter(|t| !t.is_empty()) else {
+    let Some(opts) = options else {
         return;
     };
 
@@ -183,11 +184,38 @@ async fn apply_local_mp3_metadata_if_needed(
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+    if !is_mp3 {
+        return;
+    }
 
-    if is_mp3 {
-        if let Err(e) = write_mp3_id3_tags(dest_path, tags).await {
-            eprintln!("[downloader] Advertencia al escribir etiquetas ID3 en MP3: {e}");
+    let tags = opts.metadata.as_ref().filter(|t| !t.is_empty());
+    let cover = if opts.embed_thumbnail == Some(true) {
+        if let Some(thumb_url) = opts
+            .thumbnail_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            match fetch_cover_art(client, thumb_url).await {
+                Ok(art) => Some(art),
+                Err(e) => {
+                    eprintln!("[downloader] Advertencia al descargar carátula MP3: {e}");
+                    None
+                }
+            }
+        } else {
+            None
         }
+    } else {
+        None
+    };
+
+    if tags.is_none() && cover.is_none() {
+        return;
+    }
+
+    if let Err(e) = write_mp3_id3_tags(dest_path, tags, cover.as_ref()).await {
+        eprintln!("[downloader] Advertencia al escribir etiquetas ID3 en MP3: {e}");
     }
 }
 
@@ -200,7 +228,7 @@ async fn download_web_via_rapidapi(
     suggested_title: Option<&str>,
     extension: Option<&str>,
     custom_filename: Option<&str>,
-    metadata: Option<&MediaMetadataTags>,
+    options: Option<&DownloadOptions>,
 ) -> Result<String, String> {
     let _ = app.emit(
         DOWNLOAD_PROGRESS_EVENT,
@@ -266,7 +294,7 @@ async fn download_web_via_rapidapi(
     )
     .await?;
 
-    apply_local_mp3_metadata_if_needed(&dest_path, metadata).await;
+    apply_local_mp3_metadata_if_needed(&client, &dest_path, options).await;
 
     let final_path = dest_path.to_string_lossy().to_string();
     let final_name = dest_path
@@ -335,6 +363,8 @@ pub async fn start_web_download(
                 start_time: merged_options.start_time.as_deref(),
                 end_time: merged_options.end_time.as_deref(),
                 metadata: merged_options.metadata.as_ref(),
+                embed_thumbnail: merged_options.embed_thumbnail.unwrap_or(false),
+                thumbnail_url: merged_options.thumbnail_url.as_deref(),
             },
         )
         .await;
@@ -363,7 +393,7 @@ pub async fn start_web_download(
                     suggested_title.as_deref(),
                     extension.as_deref(),
                     custom_filename.as_deref(),
-                    merged_options.metadata.as_ref(),
+                    Some(&merged_options),
                 )
                 .await
                 {
@@ -392,7 +422,7 @@ pub async fn start_web_download(
             suggested_title.as_deref(),
             extension.as_deref(),
             custom_filename.as_deref(),
-            merged_options.metadata.as_ref(),
+            Some(&merged_options),
         )
         .await
         {
@@ -512,7 +542,7 @@ async fn download_youtube_via_rapidapi(
     )
     .await?;
 
-    apply_local_mp3_metadata_if_needed(&dest_path, options.and_then(|o| o.metadata.as_ref())).await;
+    apply_local_mp3_metadata_if_needed(&client, &dest_path, options).await;
 
     let final_path = dest_path.to_string_lossy().to_string();
     let final_name = dest_path
@@ -573,6 +603,8 @@ pub async fn start_download(
                 start_time: merged_options.start_time.as_deref(),
                 end_time: merged_options.end_time.as_deref(),
                 metadata: merged_options.metadata.as_ref(),
+                embed_thumbnail: merged_options.embed_thumbnail.unwrap_or(false),
+                thumbnail_url: merged_options.thumbnail_url.as_deref(),
             },
         )
         .await;
@@ -613,7 +645,7 @@ pub async fn start_download(
                         None,
                         None,
                         custom_filename.as_deref(),
-                        merged_options.metadata.as_ref(),
+                        Some(&merged_options),
                     )
                     .await
                 };

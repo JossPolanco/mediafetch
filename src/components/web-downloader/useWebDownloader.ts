@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import {
 	DOWNLOAD_PROGRESS_EVENT,
+	type DownloadFormat,
 	type DownloadOptions,
 	type DownloadProgressEvent,
 	type DownloadState,
@@ -173,6 +174,7 @@ export function useWebDownloader() {
 			mediaInfo?: WebMediaInfo | null,
 			customFilename?: string,
 			options?: DownloadOptions | null,
+			format?: DownloadFormat | null,
 		): Promise<void> => {
 			const trimmedUrl = url.trim();
 			const trimmedName = customFilename?.trim() ?? "";
@@ -202,6 +204,7 @@ export function useWebDownloader() {
 					suggestedTitle: mediaInfo?.title ?? null,
 					extension: mediaInfo?.extension ?? null,
 					customFilename: trimmedName.length > 0 ? trimmedName : null,
+					format: format ?? null,
 					options: options ?? null,
 				});
 

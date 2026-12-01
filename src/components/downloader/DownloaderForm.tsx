@@ -9,9 +9,11 @@ import {
 	FORMAT_OPTIONS,
 	hasDownloadOptionsErrors,
 	INITIAL_DOWNLOAD_OPTIONS_STATE,
+	isAndroidRuntime,
 	validateDownloadOptionsState,
 	type DownloadFormat,
 	type DownloadOptionsFormState,
+	type DownloadOptionsVisibility,
 } from "./types";
 import { DownloadOptionsPanel } from "./DownloadOptionsPanel";
 import { DownloadStatus } from "./DownloadStatus";
@@ -124,6 +126,16 @@ export function DownloaderForm() {
 		}
 	};
 
+	const isAndroid = isAndroidRuntime();
+	const optionsVisibility: DownloadOptionsVisibility = {
+		showMetadata: !isAndroid || format === "mp3",
+		showEmbedThumbnail: format === "mp3",
+		showTrim: true,
+		showAudioQuality: format === "mp3",
+		showAudioLanguage: true,
+		showRapidApiFlags: isAndroid,
+	};
+
 	const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
 		if (!activeDownloadUrl) {
@@ -132,14 +144,18 @@ export function DownloaderForm() {
 			}
 			return;
 		}
-		const optionErrors = validateDownloadOptionsState(optionsState);
+		const optionErrors = validateDownloadOptionsState(
+			optionsState,
+			optionsVisibility,
+		);
 		if (hasDownloadOptionsErrors(optionErrors)) {
 			setShowOptions(true);
 			return;
 		}
 		const payloadOptions = buildDownloadOptionsPayload(
 			optionsState,
-			format === "mp3",
+			optionsVisibility,
+			activeCard?.thumbnailUrl,
 		);
 		await startDownload(
 			activeDownloadUrl,
@@ -463,9 +479,14 @@ export function DownloaderForm() {
 					disabled={controlsDisabled}
 					extensionPreview={extensionPreview}
 					customFilename={customFilename}
+					defaultThumbnailUrl={activeCard?.thumbnailUrl ?? null}
 					options={optionsState}
-					showAudioQuality={format === "mp3"}
-					showRapidApiFlags={true}
+					showMetadata={optionsVisibility.showMetadata}
+					showEmbedThumbnail={optionsVisibility.showEmbedThumbnail}
+					showTrim={optionsVisibility.showTrim}
+					showAudioQuality={optionsVisibility.showAudioQuality}
+					showAudioLanguage={optionsVisibility.showAudioLanguage}
+					showRapidApiFlags={optionsVisibility.showRapidApiFlags}
 					onToggleOpen={() => setShowOptions((prev) => !prev)}
 					onCustomFilenameChange={setCustomFilename}
 					onOptionsChange={setOptionsState}

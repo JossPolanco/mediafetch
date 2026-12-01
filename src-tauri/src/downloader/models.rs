@@ -49,6 +49,10 @@ pub struct DownloadOptions {
     pub allow_extended_duration: Option<bool>,
     /// OPTIONAL CUSTOM METADATA TAGS (TITLE, ARTIST, ALBUM, TRACK NUMBER, YEAR, GENRE).
     pub metadata: Option<MediaMetadataTags>,
+    /// IF TRUE, EMBEDS THE VIDEO THUMBNAIL AS COVER ART INSIDE MP3 FILES.
+    pub embed_thumbnail: Option<bool>,
+    /// OPTIONAL THUMBNAIL IMAGE URL USED WHEN EMBEDDING MP3 COVER ART.
+    pub thumbnail_url: Option<String>,
 }
 
 /// CONVERTS A TIME STRING ("45", "0:45", "01:02:03") INTO TOTAL SECONDS AND VALIDATES ITS FORMAT.

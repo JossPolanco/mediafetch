@@ -6,16 +6,22 @@ import {
 	buildDownloadOptionsPayload,
 	DownloadOptionsPanel,
 	DownloadStatus,
+	FORMAT_OPTIONS,
+	FormatSelector,
 	formatDuration,
 	hasDownloadOptionsErrors,
 	INITIAL_DOWNLOAD_OPTIONS_STATE,
+	isAndroidRuntime,
 	validateDownloadOptionsState,
+	type DownloadFormat,
 	type DownloadOptionsFormState,
+	type DownloadOptionsVisibility,
 } from "../downloader";
 import { m } from "motion/react";
 
 export function WebDownloaderForm() {
 	const [url, setUrl] = useState<string>("");
+	const [format, setFormat] = useState<DownloadFormat>("1080");
 	const [customFilename, setCustomFilename] = useState<string>("");
 	const [optionsState, setOptionsState] = useState<DownloadOptionsFormState>(
 		INITIAL_DOWNLOAD_OPTIONS_STATE,
@@ -38,9 +44,9 @@ export function WebDownloaderForm() {
 	const hasText = url.trim().length > 0;
 	const showInvalidHint = hasText && url.trim().length > 8 && !parsedUrl.isValid;
 
-	const isAndroid =
-		typeof window !== "undefined" &&
-		typeof window.AndroidDownloads?.saveToPublicDownloads === "function";
+	const isAndroid = isAndroidRuntime();
+	const selectedFormatOption =
+		FORMAT_OPTIONS.find((opt) => opt.value === format) ?? FORMAT_OPTIONS[2];
 
 	// En escritorio (yt-dlp) previsualizamos cualquier URL válida; en Android solo plataformas RapidAPI
 	const shouldFetchPreview =
@@ -52,20 +58,41 @@ export function WebDownloaderForm() {
 		fetchError,
 	} = useWebMediaInfo(url, shouldFetchPreview);
 
+	const optionsVisibility: DownloadOptionsVisibility = {
+		showMetadata: !isAndroid,
+		showEmbedThumbnail: !isAndroid && format === "mp3",
+		showTrim: !isAndroid,
+		showAudioQuality: !isAndroid && format === "mp3",
+		showAudioLanguage: !isAndroid,
+		showRapidApiFlags: false,
+	};
+
 	useEffect(() => {
 		setThumbFailed(false);
 	}, [mediaInfo?.thumbnailUrl, url]);
 
 	const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
-		const optionErrors = validateDownloadOptionsState(optionsState);
+		const optionErrors = validateDownloadOptionsState(
+			optionsState,
+			optionsVisibility,
+		);
 		if (hasDownloadOptionsErrors(optionErrors)) {
 			setShowOptions(true);
 			return;
 		}
-		const isMp3 = mediaInfo?.extension?.toLowerCase() === "mp3";
-		const payloadOptions = buildDownloadOptionsPayload(optionsState, isMp3);
-		await startDownload(url, mediaInfo, customFilename, payloadOptions);
+		const payloadOptions = buildDownloadOptionsPayload(
+			optionsState,
+			optionsVisibility,
+			mediaInfo?.thumbnailUrl,
+		);
+		await startDownload(
+			url,
+			mediaInfo,
+			customFilename,
+			payloadOptions,
+			isAndroid ? null : format,
+		);
 	};
 
 	const handlePasteUrl = async () => {
@@ -81,7 +108,9 @@ export function WebDownloaderForm() {
 		}
 	};
 
-	const extensionPreview = `.${mediaInfo?.extension ?? "mp4"}`;
+	const extensionPreview = isAndroid
+		? `.${mediaInfo?.extension ?? "mp4"}`
+		: selectedFormatOption.extension;
 	const formattedDuration =
 		mediaInfo?.durationSeconds != null
 			? formatDuration(mediaInfo.durationSeconds)
@@ -287,15 +316,28 @@ export function WebDownloaderForm() {
 					)}
 				</div>
 
+				{!isAndroid && (
+					<FormatSelector
+						value={format}
+						disabled={isBusy}
+						onChange={setFormat}
+					/>
+				)}
+
 				<DownloadOptionsPanel
 					idPrefix="web"
 					isOpen={showOptions}
 					disabled={isBusy}
 					extensionPreview={extensionPreview}
 					customFilename={customFilename}
+					defaultThumbnailUrl={mediaInfo?.thumbnailUrl ?? null}
 					options={optionsState}
-					showAudioQuality={mediaInfo?.extension?.toLowerCase() === "mp3"}
-					showRapidApiFlags={false}
+					showMetadata={optionsVisibility.showMetadata}
+					showEmbedThumbnail={optionsVisibility.showEmbedThumbnail}
+					showTrim={optionsVisibility.showTrim}
+					showAudioQuality={optionsVisibility.showAudioQuality}
+					showAudioLanguage={optionsVisibility.showAudioLanguage}
+					showRapidApiFlags={optionsVisibility.showRapidApiFlags}
 					onToggleOpen={() => setShowOptions((prev) => !prev)}
 					onCustomFilenameChange={setCustomFilename}
 					onOptionsChange={setOptionsState}
@@ -322,7 +364,11 @@ export function WebDownloaderForm() {
 					) : (
 						<>
 							<Download className="h-4.5 w-4.5" />
-							<span>Descargar video</span>
+							<span>
+								{isAndroid
+									? "Descargar video"
+									: `Descargar ${selectedFormatOption.shortLabel}`}
+							</span>
 						</>
 					)}
 				</m.button>

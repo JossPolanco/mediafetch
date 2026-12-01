@@ -13,9 +13,10 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::process::CommandEvent;
 use tauri_plugin_shell::ShellExt;
 
-use crate::downloader::control::{DownloadControl, DOWNLOAD_CANCELLED_ERR};
+use crate::downloader::api::build_http_client;
+use crate::downloader::control::{DownloadControl, PauseOrCancel, DOWNLOAD_CANCELLED_ERR};
 use crate::downloader::filesystem::{resolve_unique_path, sanitize_filename};
-use crate::downloader::metadata_tags::write_mp3_id3_tags;
+use crate::downloader::metadata_tags::{fetch_cover_art, write_mp3_id3_tags};
 use crate::downloader::models::{
     validate_trim_range, DownloadProgressEvent, MediaMetadataTags, DOWNLOAD_PROGRESS_EVENT,
 };
@@ -59,6 +60,10 @@ pub struct DesktopDownloadRequest<'a> {
     pub end_time: Option<&'a str>,
     /// OPTIONAL CUSTOM METADATA TAGS (TITLE, ARTIST, ALBUM, TRACK NUMBER, YEAR, GENRE).
     pub metadata: Option<&'a MediaMetadataTags>,
+    /// IF TRUE, EMBEDS THE VIDEO THUMBNAIL AS FRONT COVER ART INSIDE MP3 FILES.
+    pub embed_thumbnail: bool,
+    /// OPTIONAL THUMBNAIL URL OVERRIDE FOR MP3 COVER ART.
+    pub thumbnail_url: Option<&'a str>,
 }
 
 /// INFORMATION ABOUT THE FINAL FILE AFTER A SUCCESSFUL YT-DLP DOWNLOAD.
@@ -248,6 +253,7 @@ fn build_ytdlp_download_args(
     let mut args: Vec<String> = vec![
         "--no-warnings".to_string(),
         "--no-playlist".to_string(),
+        "--continue".to_string(),
         "--newline".to_string(),
         "--progress".to_string(),
         "--no-simulate".to_string(),
@@ -567,17 +573,16 @@ pub async fn extract_metadata(
     })
 }
 
-/// APPLIES CUSTOM METADATA TAGS TO A DESKTOP DOWNLOADED FILE.
+/// APPLIES CUSTOM METADATA TAGS AND OPTIONAL MP3 COVER ART TO A DESKTOP DOWNLOADED FILE.
 /// USES PURE-RUST ID3V2.3 FOR MP3 AND FAST LOSSLESS FFMPEG REMUXING (-C COPY) FOR VIDEO CONTAINERS.
 async fn apply_desktop_metadata_tags(
     app: &AppHandle,
     file_path: &Path,
-    tags: &MediaMetadataTags,
+    tags: Option<&MediaMetadataTags>,
+    embed_thumbnail: bool,
+    thumbnail_url: Option<&str>,
 ) -> Result<(), String> {
-    if tags.is_empty() {
-        return Ok(());
-    }
-
+    let has_text_tags = tags.is_some_and(|t| !t.is_empty());
     let ext = file_path
         .extension()
         .and_then(|e| e.to_str())
@@ -585,9 +590,36 @@ async fn apply_desktop_metadata_tags(
         .to_ascii_lowercase();
 
     if ext == "mp3" {
-        write_mp3_id3_tags(file_path, tags).await?;
+        let cover = if embed_thumbnail {
+            if let Some(thumb_url) = thumbnail_url {
+                match build_http_client() {
+                    Ok(client) => match fetch_cover_art(&client, thumb_url).await {
+                        Ok(art) => Some(art),
+                        Err(e) => {
+                            eprintln!("[desktop-downloader] No se pudo descargar la carátula MP3: {e}");
+                            None
+                        }
+                    },
+                    Err(_) => None,
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if !has_text_tags && cover.is_none() {
+            return Ok(());
+        }
+
+        write_mp3_id3_tags(file_path, tags, cover.as_ref()).await?;
         return Ok(());
     }
+
+    let Some(tags) = tags.filter(|t| !t.is_empty()) else {
+        return Ok(());
+    };
 
     let parent = file_path
         .parent()
@@ -749,18 +781,6 @@ pub async fn download_with_ytdlp(
         req.end_time,
     )?;
 
-    let cmd = app.shell().sidecar(YT_DLP_SIDECAR).map_err(|e| {
-        format!(
-            "No se pudo inicializar el sidecar '{YT_DLP_SIDECAR}': {e}. Verifica que el binario exista en src-tauri/binaries/."
-        )
-    })?;
-
-    let (mut rx, child) = cmd
-        .args(&args)
-        .spawn()
-        .map_err(|e| format!("No se pudo iniciar el proceso yt-dlp: {e}"))?;
-    let mut child_handle = Some(child);
-
     let initial_message = if is_trimming {
         format!("Preparando recorte de '{}'...", metadata.title)
     } else {
@@ -777,151 +797,238 @@ pub async fn download_with_ytdlp(
     );
 
     let mut stderr_lines: Vec<String> = Vec::new();
-    let mut ffmpeg_progress = FfmpegProgressState::default();
     let mut reported_final_path: Option<String> = None;
     let mut exit_code: Option<i32> = None;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut last_percent: f64 = -1.0;
+    let mut last_downloaded_bytes: u64 = 0;
 
-    loop {
-        let next_event = tokio::select! {
-            _ = control.wait_for_cancel() => {
-                if let Some(c) = child_handle.take() {
-                    let _ = c.kill();
-                }
+    // OUTER LOOP ALLOWS REAL PAUSE AND RESUME BY STOPPING YT-DLP AND RE-LAUNCHING WITH --CONTINUE
+    'download_loop: loop {
+        if control.is_cancelled() {
+            cleanup_partial_files(&download_dir, &unique_stem).await;
+            return Err(DOWNLOAD_CANCELLED_ERR.to_string());
+        }
+
+        if control.is_paused() {
+            let pct_opt = (last_percent >= 0.0).then_some(last_percent);
+            let _ = app.emit(
+                DOWNLOAD_PROGRESS_EVENT,
+                DownloadProgressEvent::paused(
+                    "Descarga pausada",
+                    pct_opt,
+                    last_downloaded_bytes,
+                    None,
+                ),
+            );
+            if let Err(err) = control.wait_if_paused_or_cancelled().await {
                 cleanup_partial_files(&download_dir, &unique_stem).await;
-                return Err(DOWNLOAD_CANCELLED_ERR.to_string());
+                return Err(err.to_string());
             }
-            ev = rx.recv() => ev,
-        };
+            let _ = app.emit(
+                DOWNLOAD_PROGRESS_EVENT,
+                DownloadProgressEvent::downloading(
+                    "Reanudando descarga...",
+                    pct_opt,
+                    last_downloaded_bytes,
+                    None,
+                ),
+            );
+        }
 
-        let Some(event) = next_event else {
-            break;
-        };
+        stderr_lines.clear();
+        let mut ffmpeg_progress = FfmpegProgressState::default();
 
-        match event {
-            CommandEvent::Stdout(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                for line in text.lines() {
-                    let trimmed = line.trim();
-                    if let Some(path_str) = trimmed.strip_prefix(FINAL_PATH_MARKER) {
-                        let cleaned = path_str.trim();
-                        if !cleaned.is_empty() {
-                            reported_final_path = Some(cleaned.to_string());
-                        }
-                        continue;
+        let cmd = app.shell().sidecar(YT_DLP_SIDECAR).map_err(|e| {
+            format!(
+                "No se pudo inicializar el sidecar '{YT_DLP_SIDECAR}': {e}. Verifica que el binario exista en src-tauri/binaries/."
+            )
+        })?;
+
+        let (mut rx, child) = cmd
+            .args(&args)
+            .spawn()
+            .map_err(|e| format!("No se pudo iniciar el proceso yt-dlp: {e}"))?;
+        let mut child_handle = Some(child);
+
+        loop {
+            let next_event = tokio::select! {
+                signal = control.wait_for_pause_or_cancel() => {
+                    if let Some(c) = child_handle.take() {
+                        let _ = c.kill();
                     }
-
-                    if let Some(update) = parse_ytdlp_progress_line(trimmed) {
-                        let should_emit = update.percent >= 100.0
-                            || (update.percent - last_percent).abs() >= 0.5
-                            || last_emit.elapsed() >= Duration::from_millis(180);
-
-                        if should_emit {
-                            let message = match (&update.speed, &update.eta) {
-                                (Some(speed), Some(eta)) => {
-                                    format!("Descargando a {speed} · ETA {eta}")
-                                }
-                                (Some(speed), None) => format!("Descargando a {speed}"),
-                                (None, Some(eta)) => format!("Tiempo restante estimado: {eta}"),
-                                (None, None) => {
-                                    "Descargando archivo en tu dispositivo...".to_string()
-                                }
-                            };
-
+                    match signal {
+                        PauseOrCancel::Cancelled => {
+                            cleanup_partial_files(&download_dir, &unique_stem).await;
+                            return Err(DOWNLOAD_CANCELLED_ERR.to_string());
+                        }
+                        PauseOrCancel::Paused => {
+                            // KEEP .PART FILES ON DISK SO YT-DLP --CONTINUE RESUMES FROM THE SAME POINT
+                            let pct_opt = (last_percent >= 0.0).then_some(last_percent);
                             let _ = app.emit(
                                 DOWNLOAD_PROGRESS_EVENT,
-                                DownloadProgressEvent::downloading(
-                                    message,
-                                    Some(update.percent),
-                                    0,
+                                DownloadProgressEvent::paused(
+                                    "Descarga pausada",
+                                    pct_opt,
+                                    last_downloaded_bytes,
                                     None,
                                 ),
                             );
-                            last_emit = Instant::now();
-                            last_percent = update.percent;
+                            if let Err(err) = control.wait_if_paused_or_cancelled().await {
+                                cleanup_partial_files(&download_dir, &unique_stem).await;
+                                return Err(err.to_string());
+                            }
+                            let _ = app.emit(
+                                DOWNLOAD_PROGRESS_EVENT,
+                                DownloadProgressEvent::downloading(
+                                    "Reanudando descarga con yt-dlp...",
+                                    pct_opt,
+                                    last_downloaded_bytes,
+                                    None,
+                                ),
+                            );
+                            last_emit = Instant::now() - Duration::from_secs(1);
+                            continue 'download_loop;
                         }
-                    } else if is_postprocessing_line(trimmed) {
-                        let _ = app.emit(
-                            DOWNLOAD_PROGRESS_EVENT,
-                            DownloadProgressEvent::converting(
-                                "Procesando y convirtiendo archivo con FFmpeg...",
-                                Some(99.0),
-                            ),
-                        );
                     }
                 }
-            }
-            CommandEvent::Stderr(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                for line in text.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
+                ev = rx.recv() => ev,
+            };
+
+            let Some(event) = next_event else {
+                break 'download_loop;
+            };
+
+            match event {
+                CommandEvent::Stdout(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    for line in text.lines() {
+                        let trimmed = line.trim();
+                        if let Some(path_str) = trimmed.strip_prefix(FINAL_PATH_MARKER) {
+                            let cleaned = path_str.trim();
+                            if !cleaned.is_empty() {
+                                reported_final_path = Some(cleaned.to_string());
+                            }
+                            continue;
+                        }
+
+                        if let Some(update) = parse_ytdlp_progress_line(trimmed) {
+                            let should_emit = update.percent >= 100.0
+                                || (update.percent - last_percent).abs() >= 0.5
+                                || last_emit.elapsed() >= Duration::from_millis(180);
+
+                            if should_emit {
+                                let message = match (&update.speed, &update.eta) {
+                                    (Some(speed), Some(eta)) => {
+                                        format!("Descargando a {speed} · ETA {eta}")
+                                    }
+                                    (Some(speed), None) => format!("Descargando a {speed}"),
+                                    (None, Some(eta)) => {
+                                        format!("Tiempo restante estimado: {eta}")
+                                    }
+                                    (None, None) => {
+                                        "Descargando archivo en tu dispositivo...".to_string()
+                                    }
+                                };
+
+                                let _ = app.emit(
+                                    DOWNLOAD_PROGRESS_EVENT,
+                                    DownloadProgressEvent::downloading(
+                                        message,
+                                        Some(update.percent),
+                                        last_downloaded_bytes,
+                                        None,
+                                    ),
+                                );
+                                last_emit = Instant::now();
+                                last_percent = update.percent;
+                            }
+                        } else if is_postprocessing_line(trimmed) {
+                            let _ = app.emit(
+                                DOWNLOAD_PROGRESS_EVENT,
+                                DownloadProgressEvent::converting(
+                                    "Procesando y convirtiendo archivo con FFmpeg...",
+                                    Some(99.0),
+                                ),
+                            );
+                        }
                     }
+                }
+                CommandEvent::Stderr(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    for line in text.lines() {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
 
-                    if is_ffmpeg_progress_line(trimmed) {
-                        if ffmpeg_progress.feed_line(trimmed) {
-                            if let Some(elapsed_secs) = ffmpeg_progress.out_time_secs {
-                                let pct = target_duration_secs.map(|total| {
-                                    ((elapsed_secs / total) * 100.0).clamp(0.0, 99.5)
-                                });
-                                let should_emit = last_emit.elapsed() >= Duration::from_millis(250)
-                                    || pct.is_some_and(|p| (p - last_percent).abs() >= 0.5);
+                        if is_ffmpeg_progress_line(trimmed) {
+                            if ffmpeg_progress.feed_line(trimmed) {
+                                if let Some(size_bytes) = ffmpeg_progress.total_size_bytes {
+                                    last_downloaded_bytes = size_bytes;
+                                }
+                                if let Some(elapsed_secs) = ffmpeg_progress.out_time_secs {
+                                    let pct = target_duration_secs.map(|total| {
+                                        ((elapsed_secs / total) * 100.0).clamp(0.0, 99.5)
+                                    });
+                                    let should_emit = last_emit.elapsed()
+                                        >= Duration::from_millis(250)
+                                        || pct.is_some_and(|p| (p - last_percent).abs() >= 0.5);
 
-                                if should_emit {
-                                    let action_label = if is_trimming {
-                                        "Recortando y descargando"
-                                    } else {
-                                        "Descargando"
-                                    };
-                                    let time_label = match target_duration_secs {
-                                        Some(total) => format!(
-                                            "{} / {}",
-                                            format_progress_time(elapsed_secs),
-                                            format_progress_time(total)
-                                        ),
-                                        None => format_progress_time(elapsed_secs),
-                                    };
-                                    let message = match &ffmpeg_progress.speed {
-                                        Some(speed) => {
-                                            format!("{action_label} ({time_label} · {speed})")
+                                    if should_emit {
+                                        let action_label = if is_trimming {
+                                            "Recortando y descargando"
+                                        } else {
+                                            "Descargando"
+                                        };
+                                        let time_label = match target_duration_secs {
+                                            Some(total) => format!(
+                                                "{} / {}",
+                                                format_progress_time(elapsed_secs),
+                                                format_progress_time(total)
+                                            ),
+                                            None => format_progress_time(elapsed_secs),
+                                        };
+                                        let message = match &ffmpeg_progress.speed {
+                                            Some(speed) => {
+                                                format!("{action_label} ({time_label} · {speed})")
+                                            }
+                                            None => format!("{action_label} ({time_label})"),
+                                        };
+
+                                        let _ = app.emit(
+                                            DOWNLOAD_PROGRESS_EVENT,
+                                            DownloadProgressEvent::downloading(
+                                                message,
+                                                pct,
+                                                last_downloaded_bytes,
+                                                None,
+                                            ),
+                                        );
+                                        last_emit = Instant::now();
+                                        if let Some(p) = pct {
+                                            last_percent = p;
                                         }
-                                        None => format!("{action_label} ({time_label})"),
-                                    };
-
-                                    let _ = app.emit(
-                                        DOWNLOAD_PROGRESS_EVENT,
-                                        DownloadProgressEvent::downloading(
-                                            message,
-                                            pct,
-                                            ffmpeg_progress.total_size_bytes.unwrap_or(0),
-                                            None,
-                                        ),
-                                    );
-                                    last_emit = Instant::now();
-                                    if let Some(p) = pct {
-                                        last_percent = p;
                                     }
                                 }
+                                ffmpeg_progress = FfmpegProgressState::default();
                             }
-                            ffmpeg_progress = FfmpegProgressState::default();
+                            continue;
                         }
-                        continue;
-                    }
 
-                    stderr_lines.push(trimmed.to_string());
+                        stderr_lines.push(trimmed.to_string());
+                    }
                 }
+                CommandEvent::Error(err) => {
+                    stderr_lines.push(err);
+                }
+                CommandEvent::Terminated(payload) => {
+                    exit_code = payload.code;
+                    let _ = child_handle.take();
+                    break 'download_loop;
+                }
+                _ => {}
             }
-            CommandEvent::Error(err) => {
-                stderr_lines.push(err);
-            }
-            CommandEvent::Terminated(payload) => {
-                exit_code = payload.code;
-                let _ = child_handle.take();
-                break;
-            }
-            _ => {}
         }
     }
 
@@ -945,13 +1052,32 @@ pub async fn download_with_ytdlp(
                 .to_string()
         })?;
 
-    // APPLY CUSTOM METADATA TAGS IF THE USER PROVIDED ANY (MP3 VIA ID3V2.3, VIDEO VIA FFMPEG)
-    if let Some(tags) = req.metadata.filter(|t| !t.is_empty()) {
+    // APPLY CUSTOM METADATA TAGS AND OPTIONAL MP3 COVER ART
+    let has_text_meta = req.metadata.is_some_and(|t| !t.is_empty());
+    let resolved_thumb_url = req
+        .thumbnail_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(metadata.thumbnail_url.as_deref());
+    let should_apply_meta = has_text_meta || (req.embed_thumbnail && resolved_thumb_url.is_some());
+
+    if should_apply_meta {
         let _ = app.emit(
             DOWNLOAD_PROGRESS_EVENT,
-            DownloadProgressEvent::converting("Aplicando metadatos personalizados...", Some(99.0)),
+            DownloadProgressEvent::converting(
+                "Aplicando metadatos y carátula...",
+                Some(99.0),
+            ),
         );
-        if let Err(e) = apply_desktop_metadata_tags(app, &final_path_buf, tags).await {
+        if let Err(e) = apply_desktop_metadata_tags(
+            app,
+            &final_path_buf,
+            req.metadata,
+            req.embed_thumbnail,
+            resolved_thumb_url,
+        )
+        .await
+        {
             eprintln!("[desktop-downloader] Advertencia al aplicar metadatos: {e}");
         }
     }
