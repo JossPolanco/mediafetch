@@ -1,4 +1,4 @@
-import { buildDownloadOptionsPayload, FORMAT_OPTIONS, hasDownloadOptionsErrors, INITIAL_DOWNLOAD_OPTIONS_STATE, isAndroidRuntime, parseTimestampToSeconds, validateDownloadOptionsState, type DownloadFormat, type DownloadOptions, type DownloadOptionsFormState, type DownloadOptionsVisibility, } from "./types";
+import { buildDownloadOptionsPayload, buildFormatOptionsFromResolutions, hasDownloadOptionsErrors, INITIAL_DOWNLOAD_OPTIONS_STATE, isAndroidRuntime, parseTimestampToSeconds, resolveFormatOption, validateDownloadOptionsState, type DownloadFormat, type DownloadOptions, type DownloadOptionsFormState, type DownloadOptionsVisibility, type PlaylistEntry, type PlaylistInfo, } from "./types";
 import { AlertTriangle, Check, ClipboardPaste, Clock, Download, Link2, ListPlus, Loader2, RefreshCw, Search, Sparkles, User, X, } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useYouTubeSearch, type YouTubeSearchItem } from "./useYouTubeSearch";
@@ -10,8 +10,12 @@ import { DownloadQueuePanel } from "./DownloadQueuePanel";
 import { useDownloadQueue } from "./useDownloadQueue";
 import { DownloadStatus } from "./DownloadStatus";
 import { FormatSelector } from "./FormatSelector";
+import { PlaylistPanel } from "./PlaylistPanel";
 import { useDownloader } from "./useDownloader";
+import { invoke } from "@tauri-apps/api/core";
 import { m } from "motion/react";
+
+const resolutionsCache = new Map<string, number[]>();
 
 interface YouTubeQueuePayload {
 	url: string;
@@ -36,6 +40,17 @@ export function DownloaderForm() {
 		INITIAL_DOWNLOAD_OPTIONS_STATE,
 	);
 	const [format, setFormat] = useState<DownloadFormat>("mp3");
+	const [availableResolutions, setAvailableResolutions] = useState<
+		number[] | null
+	>(null);
+	const [isLoadingResolutions, setIsLoadingResolutions] =
+		useState<boolean>(false);
+	const [playlistInfo, setPlaylistInfo] = useState<PlaylistInfo | null>(null);
+	const [isLoadingPlaylist, setIsLoadingPlaylist] = useState<boolean>(false);
+	const [playlistError, setPlaylistError] = useState<string | null>(null);
+	const [dismissedPlaylistId, setDismissedPlaylistId] = useState<string | null>(
+		null,
+	);
 	const [showOptions, setShowOptions] = useState<boolean>(false);
 	const [justPasted, setJustPasted] = useState<boolean>(false);
 	const [thumbFailed, setThumbFailed] = useState<boolean>(false);
@@ -50,9 +65,11 @@ export function DownloaderForm() {
 		resetStatus,
 	} = useDownloader();
 
-	const selectedOption =
-		FORMAT_OPTIONS.find((option) => option.value === format) ??
-		FORMAT_OPTIONS[0];
+	const dynamicFormatOptions = useMemo(
+		() => buildFormatOptionsFromResolutions(availableResolutions),
+		[availableResolutions],
+	);
+	const selectedOption = resolveFormatOption(format, dynamicFormatOptions);
 	const extensionPreview = selectedOption.extension;
 
 	const inputMode = useMemo(() => detectYouTubeInputMode(inputValue), [inputValue]);
@@ -69,7 +86,7 @@ export function DownloaderForm() {
 	// Modo 1 (Enlace directo): obtiene metadatos del video exacto
 	const { metadata, isLoading: isLoadingMetadata } = useVideoMetadata(
 		parsedUrl.normalizedUrl ?? inputValue,
-		inputMode === "url" && parsedUrl.isValid,
+		inputMode === "url" && parsedUrl.isValid && !parsedUrl.isPlaylistOnly,
 		parsedUrl.videoId,
 	);
 
@@ -84,7 +101,7 @@ export function DownloaderForm() {
 
 	// URL activa lista para editar opciones y descargar
 	const activeDownloadUrl = useMemo(() => {
-		if (inputMode === "url" && parsedUrl.isValid) {
+		if (inputMode === "url" && parsedUrl.isValid && !parsedUrl.isPlaylistOnly) {
 			return parsedUrl.normalizedUrl ?? inputValue.trim();
 		}
 		if (isSearchMode && selectedSearchVideo) {
@@ -93,9 +110,105 @@ export function DownloaderForm() {
 		return null;
 	}, [inputMode, parsedUrl, inputValue, isSearchMode, selectedSearchVideo]);
 
+	const isAndroid = isAndroidRuntime();
 	const hasSelectedVideo = activeDownloadUrl !== null;
-	const controlsDisabled = !hasSelectedVideo;
+	const hasActivePlaylist =
+		inputMode === "url" &&
+		parsedUrl.isValid &&
+		parsedUrl.playlistId !== null &&
+		dismissedPlaylistId !== parsedUrl.playlistId;
+	const controlsDisabled = !hasSelectedVideo && !hasActivePlaylist;
 	const downloadDisabled = isBusy || !hasSelectedVideo;
+
+	// En PC, detecta resoluciones reales disponibles para el video activo
+	useEffect(() => {
+		if (isAndroid || !activeDownloadUrl) {
+			setAvailableResolutions(null);
+			setIsLoadingResolutions(false);
+			return;
+		}
+
+		const cached = resolutionsCache.get(activeDownloadUrl);
+		if (cached) {
+			setAvailableResolutions(cached);
+			setIsLoadingResolutions(false);
+			return;
+		}
+
+		let cancelled = false;
+		setAvailableResolutions(null);
+		setIsLoadingResolutions(true);
+
+		const timer = window.setTimeout(async () => {
+			try {
+				const heights = await invoke<number[]>("get_available_resolutions", {
+					url: activeDownloadUrl,
+				});
+				if (!cancelled) {
+					resolutionsCache.set(activeDownloadUrl, heights);
+					setAvailableResolutions(heights);
+				}
+			} catch {
+				if (!cancelled) {
+					setAvailableResolutions(null);
+				}
+			} finally {
+				if (!cancelled) {
+					setIsLoadingResolutions(false);
+				}
+			}
+		}, 450);
+
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timer);
+		};
+	}, [isAndroid, activeDownloadUrl]);
+
+	// En PC, carga la lista de videos cuando el enlace incluye una playlist (?list=...)
+	useEffect(() => {
+		if (!hasActivePlaylist || !parsedUrl.normalizedUrl) {
+			setPlaylistInfo(null);
+			setIsLoadingPlaylist(false);
+			setPlaylistError(null);
+			return;
+		}
+
+		let cancelled = false;
+		setPlaylistInfo(null);
+		setPlaylistError(null);
+		setIsLoadingPlaylist(true);
+
+		const timer = window.setTimeout(async () => {
+			try {
+				const info = await invoke<PlaylistInfo>("get_playlist_info", {
+					url: parsedUrl.normalizedUrl,
+				});
+				if (!cancelled) {
+					setPlaylistInfo(info);
+				}
+			} catch (err: unknown) {
+				if (!cancelled) {
+					const msg =
+						typeof err === "string"
+							? err
+							: err instanceof Error
+								? err.message
+								: "No se pudo leer la playlist.";
+					setPlaylistError(msg);
+				}
+			} finally {
+				if (!cancelled) {
+					setIsLoadingPlaylist(false);
+				}
+			}
+		}, 350);
+
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timer);
+		};
+	}, [hasActivePlaylist, parsedUrl.normalizedUrl]);
 
 	const runQueuedYouTubeItem = useCallback(
 		(payload: YouTubeQueuePayload) =>
@@ -147,7 +260,6 @@ export function DownloaderForm() {
 		}
 	};
 
-	const isAndroid = isAndroidRuntime();
 	const optionsVisibility: DownloadOptionsVisibility = {
 		showMetadata: !isAndroid || format === "mp3",
 		showEmbedThumbnail: format === "mp3",
@@ -223,6 +335,46 @@ export function DownloaderForm() {
 		setShowOptions(false);
 	};
 
+	const handleDownloadPlaylistSelected = (
+		entries: PlaylistEntry[],
+		playlistTitle: string,
+	) => {
+		const baseOptions =
+			buildDownloadOptionsPayload(optionsState, optionsVisibility) ?? {};
+
+		for (const entry of entries) {
+			const itemOptions: DownloadOptions = {
+				...baseOptions,
+				...(isAndroid ? {} : { subfolder: playlistTitle }),
+				...(format === "mp3" && entry.thumbnailUrl
+					? {
+							embedThumbnail: true,
+							thumbnailUrl:
+								optionsState.customCoverDataUrl ?? entry.thumbnailUrl,
+						}
+					: {}),
+			};
+			queue.enqueue({
+				title: entry.title,
+				subtitle: entry.channel ?? playlistTitle,
+				thumbnailUrl: entry.thumbnailUrl,
+				formatLabel: selectedOption.shortLabel,
+				payload: {
+					url: entry.url,
+					format,
+					customFilename: "",
+					options: itemOptions,
+				},
+			});
+		}
+
+		queue.startQueue();
+		setInputValue("");
+		setSelectedSearchVideo(null);
+		setPlaylistInfo(null);
+		setDismissedPlaylistId(null);
+	};
+
 	const handlePasteUrl = async () => {
 		try {
 			const clipboardText = await navigator.clipboard.readText();
@@ -243,7 +395,7 @@ export function DownloaderForm() {
 
 	// Tarjeta única de video seleccionado (tanto por enlace directo como por selección en búsqueda)
 	const activeCard = useMemo(() => {
-		if (inputMode === "url" && parsedUrl.isValid) {
+		if (inputMode === "url" && parsedUrl.isValid && !parsedUrl.isPlaylistOnly) {
 			return {
 				fromSearch: false,
 				thumbnailUrl: parsedUrl.thumbnailUrl ?? metadata?.thumbnailUrl ?? null,
@@ -507,6 +659,24 @@ export function DownloaderForm() {
 					</div>
 				</div>
 
+				{/* 1C. Panel de Playlist detectada (solo PC) */}
+				{hasActivePlaylist && (
+					<div className="mt-2.5">
+						<PlaylistPanel
+							playlist={playlistInfo}
+							isLoading={isLoadingPlaylist}
+							error={playlistError}
+							formatLabel={selectedOption.shortLabel}
+							onDownloadSelected={handleDownloadPlaylistSelected}
+							onDismiss={
+								parsedUrl.isPlaylistOnly
+									? undefined
+									: () => setDismissedPlaylistId(parsedUrl.playlistId)
+							}
+						/>
+					</div>
+				)}
+
 				{/* Aviso suave si parece enlace pero no es de YouTube */}
 				<div
 					className={`grid transition-[grid-template-rows,opacity,margin] duration-150 ease-out ${showInvalidUrlHint
@@ -531,6 +701,8 @@ export function DownloaderForm() {
 				<FormatSelector
 					value={format}
 					disabled={controlsDisabled}
+					availableResolutions={isAndroid ? null : availableResolutions}
+					isLoadingResolutions={!isAndroid && isLoadingResolutions}
 					onChange={setFormat}
 				/>
 

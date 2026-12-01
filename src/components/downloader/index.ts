@@ -10,6 +10,7 @@ export {
 } from "./DownloadQueuePanel";
 export { DownloadStatus } from "./DownloadStatus";
 export { FormatSelector } from "./FormatSelector";
+export { PlaylistPanel, type PlaylistPanelProps } from "./PlaylistPanel";
 export { TrimRangeSlider, type TrimRangeSliderProps } from "./TrimRangeSlider";
 export { YouTubeSearchResults } from "./YouTubeSearchResults";
 export { useDownloader } from "./useDownloader";
@@ -40,6 +41,7 @@ export {
 } from "./youtubeUtils";
 export {
 	buildDownloadOptionsPayload,
+	buildFormatOptionsFromResolutions,
 	countActiveDownloadOptions,
 	DOWNLOAD_PROGRESS_EVENT,
 	FORMAT_OPTIONS,
@@ -49,6 +51,7 @@ export {
 	isAndroidRuntime,
 	MP3_BITRATE_OPTIONS,
 	parseTimestampToSeconds,
+	resolveFormatOption,
 	validateDownloadOptionsState,
 	type DownloadFormat,
 	type DownloadOptions,
@@ -61,4 +64,6 @@ export {
 	type FormatOption,
 	type MediaMetadataTags,
 	type Mp3BitrateOption,
+	type PlaylistEntry,
+	type PlaylistInfo,
 } from "./types";

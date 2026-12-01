@@ -6,6 +6,8 @@ export interface ParsedYouTubeUrl {
 	isValid: boolean;
 	normalizedUrl: string | null;
 	videoId: string | null;
+	playlistId: string | null;
+	isPlaylistOnly: boolean;
 	kind: YouTubeContentKind;
 	thumbnailUrl: string | null;
 }
@@ -37,6 +39,8 @@ export function parseYouTubeUrl(rawUrl: string): ParsedYouTubeUrl {
 			isValid: false,
 			normalizedUrl: null,
 			videoId: null,
+			playlistId: null,
+			isPlaylistOnly: false,
 			kind: "video",
 			thumbnailUrl: null,
 		};
@@ -64,12 +68,15 @@ export function parseYouTubeUrl(rawUrl: string): ParsedYouTubeUrl {
 				isValid: false,
 				normalizedUrl: null,
 				videoId: null,
+				playlistId: null,
+				isPlaylistOnly: false,
 				kind: "video",
 				thumbnailUrl: null,
 			};
 		}
 
 		let videoId: string | null = null;
+		const listParam = parsed.searchParams.get("list")?.trim() || null;
 		let kind: YouTubeContentKind =
 			host === "music.youtube.com" ? "music" : "video";
 
@@ -102,6 +109,8 @@ export function parseYouTubeUrl(rawUrl: string): ParsedYouTubeUrl {
 			isValid: true,
 			normalizedUrl: parsed.toString(),
 			videoId,
+			playlistId: listParam,
+			isPlaylistOnly: listParam !== null && videoId === null,
 			kind,
 			thumbnailUrl: videoId
 				? `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`
@@ -112,6 +121,8 @@ export function parseYouTubeUrl(rawUrl: string): ParsedYouTubeUrl {
 			isValid: false,
 			normalizedUrl: null,
 			videoId: null,
+			playlistId: null,
+			isPlaylistOnly: false,
 			kind: "video",
 			thumbnailUrl: null,
 		};

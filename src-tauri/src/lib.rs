@@ -53,7 +53,60 @@ pub fn run() {
 
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_shell::init());
+        builder = builder
+            .plugin(tauri_plugin_shell::init())
+            .plugin(tauri_plugin_notification::init())
+            .setup(|app| {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+                use tauri::Manager;
+
+                // CREATE SYSTEM TRAY ICON WITH SHOW/QUIT MENU (DOES NOT AUTO-MINIMIZE THE WINDOW)
+                let show_item =
+                    MenuItem::with_id(app, "tray_show", "Mostrar ventana", true, None::<&str>)?;
+                let quit_item =
+                    MenuItem::with_id(app, "tray_quit", "Salir", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+                let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                    .menu(&menu)
+                    .tooltip("Youtube Downloader")
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "tray_show" => {
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.unminimize();
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
+                        }
+                        "tray_quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            if let Some(window) = tray.app_handle().get_webview_window("main") {
+                                let _ = window.unminimize();
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
+                        }
+                    });
+
+                if let Some(icon) = app.default_window_icon() {
+                    tray_builder = tray_builder.icon(icon.clone());
+                }
+
+                let _ = tray_builder.build(app)?;
+                Ok(())
+            });
     }
 
     #[cfg(mobile)]
@@ -66,6 +119,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_system_metrics,
             downloader::commands::get_video_info,
+            downloader::commands::get_available_resolutions,
+            downloader::commands::get_playlist_info,
             downloader::commands::search_youtube_videos,
             downloader::commands::start_download,
             downloader::commands::get_web_media_info,

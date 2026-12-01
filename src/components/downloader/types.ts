@@ -1,4 +1,19 @@
-export type DownloadFormat = "mp3" | "720" | "1080";
+export type DownloadFormat = string;
+
+export interface PlaylistEntry {
+	id: string;
+	url: string;
+	title: string;
+	channel: string | null;
+	durationSeconds: number | null;
+	thumbnailUrl: string | null;
+}
+
+export interface PlaylistInfo {
+	title: string;
+	channel: string | null;
+	entries: PlaylistEntry[];
+}
 
 export type Mp3BitrateOption = 128 | 192 | 256 | 320;
 
@@ -25,6 +40,7 @@ export interface DownloadOptions {
 	metadata?: MediaMetadataTags;
 	embedThumbnail?: boolean;
 	thumbnailUrl?: string;
+	subfolder?: string;
 }
 
 export interface DownloadOptionsFormState {
@@ -398,5 +414,70 @@ export const FORMAT_OPTIONS: readonly FormatOption[] = [
 		kind: "video",
 	},
 ] as const;
+
+function sublabelForResolution(height: number): string {
+	if (height >= 2160) return "4K";
+	if (height >= 1440) return "2K";
+	if (height >= 1080) return "Full HD";
+	if (height >= 720) return "HD";
+	if (height >= 480) return "SD";
+	return "Baja";
+}
+
+export function buildFormatOptionsFromResolutions(
+	availableResolutions?: readonly number[] | null,
+): FormatOption[] {
+	const mp3Option = FORMAT_OPTIONS[0];
+	if (!availableResolutions || availableResolutions.length === 0) {
+		return [...FORMAT_OPTIONS];
+	}
+
+	// Keep unique sorted heights descending, capped to the 5 most useful resolutions
+	const uniqueSorted = Array.from(
+		new Set(
+			availableResolutions.filter(
+				(h) => Number.isFinite(h) && h >= 240 && h <= 4320,
+			),
+		),
+	)
+		.sort((a, b) => b - a)
+		.slice(0, 5);
+
+	if (uniqueSorted.length === 0) {
+		return [...FORMAT_OPTIONS];
+	}
+
+	const videoOptions: FormatOption[] = uniqueSorted.map((height) => ({
+		value: String(height),
+		label: `Video ${height}p`,
+		shortLabel: `${height}p`,
+		sublabel: sublabelForResolution(height),
+		extension: ".mp4",
+		kind: "video",
+	}));
+
+	return [mp3Option, ...videoOptions];
+}
+
+export function resolveFormatOption(
+	format: DownloadFormat,
+	options: readonly FormatOption[] = FORMAT_OPTIONS,
+): FormatOption {
+	const found = options.find((opt) => opt.value === format);
+	if (found) return found;
+	if (format === "mp3") return FORMAT_OPTIONS[0];
+	const num = Number(format);
+	if (Number.isFinite(num) && num > 0) {
+		return {
+			value: format,
+			label: `Video ${num}p`,
+			shortLabel: `${num}p`,
+			sublabel: sublabelForResolution(num),
+			extension: ".mp4",
+			kind: "video",
+		};
+	}
+	return FORMAT_OPTIONS[2];
+}
 
 export const DOWNLOAD_PROGRESS_EVENT = "download-progress";

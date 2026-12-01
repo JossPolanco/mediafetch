@@ -17,6 +17,7 @@ pub struct WebMediaInfo {
     pub download_url: String,
     pub extension: String,
     pub quality: Option<String>,
+    pub available_resolutions: Option<Vec<u32>>,
 }
 
 fn build_web_rapidapi_headers(api_key: &str) -> Result<HeaderMap, String> {
@@ -480,5 +481,6 @@ pub async fn fetch_web_media(
         download_url: best.url,
         extension: best.extension,
         quality: best.quality,
+        available_resolutions: None,
     })
 }

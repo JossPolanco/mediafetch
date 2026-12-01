@@ -53,6 +53,30 @@ pub struct DownloadOptions {
     pub embed_thumbnail: Option<bool>,
     /// OPTIONAL THUMBNAIL IMAGE URL USED WHEN EMBEDDING MP3 COVER ART.
     pub thumbnail_url: Option<String>,
+    /// OPTIONAL SUBFOLDER INSIDE DOWNLOADS (USED WHEN SAVING FULL PLAYLISTS).
+    #[allow(dead_code)]
+    pub subfolder: Option<String>,
+}
+
+/// ONE VIDEO ITEM INSIDE A YOUTUBE OR WEB PLAYLIST.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistEntry {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub channel: Option<String>,
+    pub duration_seconds: Option<u64>,
+    pub thumbnail_url: Option<String>,
+}
+
+/// METADATA AND VIDEO LIST EXTRACTED FROM A PLAYLIST URL ON DESKTOP.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistInfo {
+    pub title: String,
+    pub channel: Option<String>,
+    pub entries: Vec<PlaylistEntry>,
 }
 
 /// CONVERTS A TIME STRING ("45", "0:45", "01:02:03") INTO TOTAL SECONDS AND VALIDATES ITS FORMAT.

@@ -6,10 +6,11 @@ use reqwest::Client;
 use serde_json::Value;
 
 use crate::downloader::api::load_api_key;
-use crate::downloader::models::YouTubeSearchItem;
+use crate::downloader::models::{PlaylistEntry, PlaylistInfo, YouTubeSearchItem};
 use crate::downloader::web_api::WEB_RAPID_API_HOST;
 
 const YOUTUBE_RESULTS_URL: &str = "https://www.youtube.com/results";
+const YOUTUBE_PLAYLIST_URL: &str = "https://www.youtube.com/playlist";
 const RAPID_YOUTUBE_SEARCH_URL: &str =
     "https://instagram-tiktok-youtube-downloader.p.rapidapi.com/youtube/search";
 const MAX_SEARCH_RESULTS: usize = 5;
@@ -392,4 +393,149 @@ pub async fn search_youtube(query: &str, limit: Option<usize>) -> Result<Vec<You
             direct_res
         }
     }
+}
+
+/// EXTRACTS THE LIST QUERY PARAMETER FROM A YOUTUBE PLAYLIST OR WATCH URL.
+fn extract_playlist_id_from_url(url: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k.eq_ignore_ascii_case("list") {
+            let cleaned = v.split('#').next().unwrap_or(v).trim();
+            if !cleaned.is_empty() {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// RECURSIVELY COLLECTS ALL PLAYLISTVIDEORENDERER ITEMS FROM YOUTUBE INITIAL DATA JSON.
+fn collect_playlist_video_renderers(
+    value: &Value,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<PlaylistEntry>,
+) {
+    match value {
+        Value::Object(map) => {
+            if let Some(pvr) = map.get("playlistVideoRenderer") {
+                if let Some(video_id) = pvr.get("videoId").and_then(Value::as_str) {
+                    if is_valid_video_id(video_id) && seen.insert(video_id.to_string()) {
+                        let title = extract_yt_text(pvr.get("title"))
+                            .unwrap_or_else(|| format!("Video {}", out.len() + 1));
+                        let lower_title = title.to_ascii_lowercase();
+                        if lower_title != "[deleted video]" && lower_title != "[private video]" {
+                            let channel = extract_yt_text(pvr.get("shortBylineText"))
+                                .or_else(|| extract_yt_text(pvr.get("longBylineText")));
+                            let duration_seconds = pvr
+                                .get("lengthSeconds")
+                                .and_then(Value::as_str)
+                                .and_then(|s| s.trim().parse::<u64>().ok())
+                                .filter(|&s| s > 0);
+
+                            out.push(PlaylistEntry {
+                                id: video_id.to_string(),
+                                url: format!("https://www.youtube.com/watch?v={video_id}"),
+                                title,
+                                channel,
+                                duration_seconds,
+                                thumbnail_url: Some(format!(
+                                    "https://i.ytimg.com/vi/{video_id}/mqdefault.jpg"
+                                )),
+                            });
+                        }
+                    }
+                }
+            }
+
+            for child in map.values() {
+                collect_playlist_video_renderers(child, seen, out);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_playlist_video_renderers(child, seen, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// FETCHES A YOUTUBE PLAYLIST DIRECTLY FROM YOUTUBE HTML (WORKS ON BOTH ANDROID AND DESKTOP WITHOUT RAPIDAPI QUOTA).
+pub async fn fetch_youtube_playlist_direct(url: &str) -> Result<PlaylistInfo, String> {
+    let list_id = extract_playlist_id_from_url(url).ok_or_else(|| {
+        "El enlace no contiene un parámetro 'list=' válido de playlist.".to_string()
+    })?;
+
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| format!("No se pudo inicializar el cliente HTTP: {e}"))?;
+
+    let response = client
+        .get(YOUTUBE_PLAYLIST_URL)
+        .query(&[("list", list_id.as_str())])
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        )
+        .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+        .header("Cookie", "CONSENT=YES+cb; SOCS=CAI")
+        .send()
+        .await
+        .map_err(|e| format!("Error de red al obtener la playlist de YouTube: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "YouTube respondió con HTTP {} al leer la playlist.",
+            response.status()
+        ));
+    }
+
+    let html = response
+        .text()
+        .await
+        .map_err(|e| format!("No se pudo leer la respuesta de la playlist: {e}"))?;
+
+    let initial_data = extract_yt_initial_data(&html)
+        .ok_or_else(|| "No se pudo extraer la información de la playlist de YouTube.".to_string())?;
+
+    let title = initial_data
+        .pointer("/metadata/playlistMetadataRenderer/title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            extract_yt_text(initial_data.pointer("/header/playlistHeaderRenderer/title"))
+        })
+        .unwrap_or_else(|| "Playlist de YouTube".to_string());
+
+    let channel = extract_yt_text(initial_data.pointer("/header/playlistHeaderRenderer/ownerText"))
+        .or_else(|| {
+            initial_data
+                .pointer("/microformat/microformatDataRenderer/siteName")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        });
+
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    collect_playlist_video_renderers(&initial_data, &mut seen, &mut entries);
+
+    if entries.is_empty() {
+        return Err(
+            "No se encontraron videos públicos en esta playlist. Verifica que no sea privada."
+                .to_string(),
+        );
+    }
+
+    Ok(PlaylistInfo {
+        title,
+        channel,
+        entries,
+    })
 }

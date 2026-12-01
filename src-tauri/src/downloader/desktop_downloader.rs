@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_shell::process::CommandEvent;
 use tauri_plugin_shell::ShellExt;
 
@@ -18,7 +19,8 @@ use crate::downloader::control::{DownloadControl, PauseOrCancel, DOWNLOAD_CANCEL
 use crate::downloader::filesystem::{resolve_unique_path, sanitize_filename};
 use crate::downloader::metadata_tags::{fetch_cover_art, write_mp3_id3_tags, CoverArt};
 use crate::downloader::models::{
-    validate_trim_range, DownloadProgressEvent, MediaMetadataTags, DOWNLOAD_PROGRESS_EVENT,
+    validate_trim_range, DownloadProgressEvent, MediaMetadataTags, PlaylistEntry, PlaylistInfo,
+    DOWNLOAD_PROGRESS_EVENT,
 };
 use crate::downloader::web_api::detect_platform_name;
 
@@ -64,6 +66,8 @@ pub struct DesktopDownloadRequest<'a> {
     pub embed_thumbnail: bool,
     /// OPTIONAL THUMBNAIL URL OVERRIDE FOR MP3 COVER ART.
     pub thumbnail_url: Option<&'a str>,
+    /// OPTIONAL SUBFOLDER INSIDE THE SYSTEM DOWNLOADS DIRECTORY (FOR PLAYLISTS).
+    pub subfolder: Option<&'a str>,
 }
 
 /// INFORMATION ABOUT THE FINAL FILE AFTER A SUCCESSFUL YT-DLP DOWNLOAD.
@@ -648,6 +652,112 @@ async fn ensure_compatible_cover_art(app: &AppHandle, cover: CoverArt) -> CoverA
     converted.unwrap_or(cover)
 }
 
+/// SENDS A NATIVE OPERATING SYSTEM NOTIFICATION ON DESKTOP (IGNORES ERRORS IF NOTIFICATIONS ARE DISABLED).
+pub fn send_desktop_notification(app: &AppHandle, title: &str, body: &str) {
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+/// EXTRACTS THE TITLE AND VIDEO LIST OF A PLAYLIST USING YT-DLP --FLAT-PLAYLIST WITHOUT DOWNLOADING.
+pub async fn extract_playlist_info(app: &AppHandle, url: &str) -> Result<PlaylistInfo, String> {
+    let cmd = app.shell().sidecar(YT_DLP_SIDECAR).map_err(|e| {
+        format!(
+            "No se pudo inicializar el sidecar '{YT_DLP_SIDECAR}': {e}. Verifica que el binario exista en src-tauri/binaries/."
+        )
+    })?;
+
+    let output = cmd
+        .args([
+            "--flat-playlist",
+            "--yes-playlist",
+            "--dump-single-json",
+            "--no-warnings",
+            url,
+        ])
+        .output()
+        .await
+        .map_err(|e| format!("Error al ejecutar yt-dlp para leer la playlist: {e}"))?;
+
+    if !output.status.success() {
+        let stderr_text = String::from_utf8_lossy(&output.stderr);
+        let stderr_lines: Vec<String> = stderr_text.lines().map(ToString::to_string).collect();
+        return Err(format_ytdlp_error(&stderr_lines, output.status.code()));
+    }
+
+    let stdout_text = String::from_utf8_lossy(&output.stdout);
+    let json_line = stdout_text
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with('{'))
+        .unwrap_or(stdout_text.trim());
+
+    let root: Value = serde_json::from_str(json_line)
+        .map_err(|e| format!("No se pudo interpretar el JSON de la playlist: {e}"))?;
+
+    let raw_entries = root
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "El enlace no contiene una lista de reproducción válida.".to_string())?;
+
+    let mut entries = Vec::with_capacity(raw_entries.len());
+    for (idx, item) in raw_entries.iter().enumerate() {
+        let id = non_empty_str(item.get("id")).unwrap_or_else(|| format!("item_{}", idx + 1));
+        let title = non_empty_str(item.get("title")).unwrap_or_else(|| format!("Video {}", idx + 1));
+
+        // SKIP DELETED OR PRIVATE PLACEHOLDER ENTRIES REPORTED BY YOUTUBE
+        let lower_title = title.to_ascii_lowercase();
+        if lower_title == "[deleted video]" || lower_title == "[private video]" {
+            continue;
+        }
+
+        let raw_url = non_empty_str(item.get("webpage_url"))
+            .or_else(|| non_empty_str(item.get("url")));
+        let entry_url = match raw_url {
+            Some(u) if u.starts_with("http://") || u.starts_with("https://") => u,
+            Some(u) if u.len() == 11 => format!("https://www.youtube.com/watch?v={u}"),
+            _ if id.len() == 11 => format!("https://www.youtube.com/watch?v={id}"),
+            _ => continue,
+        };
+
+        let channel = non_empty_str(item.get("uploader"))
+            .or_else(|| non_empty_str(item.get("channel")));
+        let duration_seconds = item
+            .get("duration")
+            .and_then(Value::as_f64)
+            .filter(|&d| d > 0.0)
+            .map(|d| d.round() as u64);
+        let thumbnail_url = extract_thumbnail_url(item).or_else(|| {
+            if id.len() == 11 {
+                Some(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))
+            } else {
+                None
+            }
+        });
+
+        entries.push(PlaylistEntry {
+            id,
+            url: entry_url,
+            title,
+            channel,
+            duration_seconds,
+            thumbnail_url,
+        });
+    }
+
+    if entries.is_empty() {
+        return Err("No se encontraron videos disponibles en esta playlist.".to_string());
+    }
+
+    let title = non_empty_str(root.get("title")).unwrap_or_else(|| "Playlist".to_string());
+    let channel = non_empty_str(root.get("uploader"))
+        .or_else(|| non_empty_str(root.get("channel")));
+
+    Ok(PlaylistInfo {
+        title,
+        channel,
+        entries,
+    })
+}
+
 /// APPLIES CUSTOM METADATA TAGS AND OPTIONAL MP3 COVER ART TO A DESKTOP DOWNLOADED FILE.
 /// USES PURE-RUST ID3V2.3 FOR MP3 AND FAST LOSSLESS FFMPEG REMUXING (-C COPY) FOR VIDEO CONTAINERS.
 async fn apply_desktop_metadata_tags(
@@ -799,10 +909,15 @@ pub async fn download_with_ytdlp(
         return Err(DOWNLOAD_CANCELLED_ERR.to_string());
     }
 
-    let download_dir = app
+    let base_download_dir = app
         .path()
         .download_dir()
         .map_err(|e| format!("No se pudo obtener la carpeta de Descargas del sistema: {e}"))?;
+
+    let download_dir = match req.subfolder.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(folder) => base_download_dir.join(sanitize_filename(folder)),
+        None => base_download_dir,
+    };
 
     tokio::fs::create_dir_all(&download_dir)
         .await
@@ -1198,6 +1313,12 @@ pub async fn download_with_ytdlp(
             final_name.clone(),
             total_bytes,
         ),
+    );
+
+    send_desktop_notification(
+        app,
+        "Descarga completada",
+        &format!("Guardado en Descargas: {final_name}"),
     );
 
     Ok(DesktopDownloadResult {

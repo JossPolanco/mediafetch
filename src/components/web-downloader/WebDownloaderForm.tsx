@@ -1,26 +1,52 @@
+import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Check, ClipboardPaste, Clock, Download, Globe, Link2, ListPlus, Loader2, User, X, } from "lucide-react";
 import { useWebDownloader, useWebMediaInfo, type WebMediaInfo } from "./useWebDownloader";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { parseWebUrl, SUPPORTED_PLATFORMS_LABEL } from "./webUtils";
 import {
 	buildDownloadOptionsPayload,
+	buildFormatOptionsFromResolutions,
 	DownloadOptionsPanel,
 	DownloadQueuePanel,
 	DownloadStatus,
-	FORMAT_OPTIONS,
 	FormatSelector,
 	formatDuration,
 	hasDownloadOptionsErrors,
 	INITIAL_DOWNLOAD_OPTIONS_STATE,
 	isAndroidRuntime,
+	PlaylistPanel,
+	resolveFormatOption,
 	useDownloadQueue,
 	validateDownloadOptionsState,
 	type DownloadFormat,
 	type DownloadOptions,
 	type DownloadOptionsFormState,
 	type DownloadOptionsVisibility,
+	type PlaylistEntry,
+	type PlaylistInfo,
 } from "../downloader";
 import { m } from "motion/react";
+
+function extractPlaylistIdFromWebUrl(rawUrl: string): {
+	playlistId: string | null;
+	isPlaylistOnly: boolean;
+} {
+	try {
+		const parsed = new URL(rawUrl.trim());
+		const listId = parsed.searchParams.get("list")?.trim() || null;
+		if (!listId) {
+			return { playlistId: null, isPlaylistOnly: false };
+		}
+		const hasVideoParam = Boolean(parsed.searchParams.get("v")?.trim());
+		const isPlaylistPath = parsed.pathname.toLowerCase().includes("playlist");
+		return {
+			playlistId: listId,
+			isPlaylistOnly: isPlaylistPath || !hasVideoParam,
+		};
+	} catch {
+		return { playlistId: null, isPlaylistOnly: false };
+	}
+}
 
 interface WebQueuePayload {
 	url: string;
@@ -40,6 +66,12 @@ export function WebDownloaderForm() {
 	const [showOptions, setShowOptions] = useState<boolean>(false);
 	const [justPasted, setJustPasted] = useState<boolean>(false);
 	const [thumbFailed, setThumbFailed] = useState<boolean>(false);
+	const [playlistInfo, setPlaylistInfo] = useState<PlaylistInfo | null>(null);
+	const [isLoadingPlaylist, setIsLoadingPlaylist] = useState<boolean>(false);
+	const [playlistError, setPlaylistError] = useState<string | null>(null);
+	const [dismissedPlaylistId, setDismissedPlaylistId] = useState<string | null>(
+		null,
+	);
 
 	const {
 		state,
@@ -56,18 +88,79 @@ export function WebDownloaderForm() {
 	const showInvalidHint = hasText && url.trim().length > 8 && !parsedUrl.isValid;
 
 	const isAndroid = isAndroidRuntime();
-	const selectedFormatOption =
-		FORMAT_OPTIONS.find((opt) => opt.value === format) ?? FORMAT_OPTIONS[2];
+	const playlistMeta = useMemo(() => extractPlaylistIdFromWebUrl(url), [url]);
+	const hasActivePlaylist =
+		parsedUrl.isValid &&
+		playlistMeta.playlistId !== null &&
+		dismissedPlaylistId !== playlistMeta.playlistId;
 
-	// En escritorio (yt-dlp) previsualizamos cualquier URL válida; en Android solo plataformas RapidAPI
+	// En escritorio (yt-dlp) previsualizamos cualquier URL válida (excepto playlists puras); en Android solo plataformas RapidAPI
 	const shouldFetchPreview =
-		parsedUrl.isValid && (!isAndroid || parsedUrl.isSupportedPlatform);
+		parsedUrl.isValid &&
+		!playlistMeta.isPlaylistOnly &&
+		(!isAndroid || parsedUrl.isSupportedPlatform);
 
 	const {
 		info: mediaInfo,
 		isLoading: isLoadingInfo,
 		fetchError,
 	} = useWebMediaInfo(url, shouldFetchPreview);
+
+	useEffect(() => {
+		if (!hasActivePlaylist) {
+			setPlaylistInfo(null);
+			setIsLoadingPlaylist(false);
+			setPlaylistError(null);
+			return;
+		}
+
+		let cancelled = false;
+		setPlaylistInfo(null);
+		setPlaylistError(null);
+		setIsLoadingPlaylist(true);
+
+		const timer = window.setTimeout(async () => {
+			try {
+				const info = await invoke<PlaylistInfo>("get_playlist_info", {
+					url: url.trim(),
+				});
+				if (!cancelled) {
+					setPlaylistInfo(info);
+				}
+			} catch (err: unknown) {
+				if (!cancelled) {
+					const msg =
+						typeof err === "string"
+							? err
+							: err instanceof Error
+								? err.message
+								: "No se pudo leer la playlist.";
+					setPlaylistError(msg);
+				}
+			} finally {
+				if (!cancelled) {
+					setIsLoadingPlaylist(false);
+				}
+			}
+		}, 350);
+
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timer);
+		};
+	}, [hasActivePlaylist, url]);
+
+	const dynamicFormatOptions = useMemo(
+		() =>
+			buildFormatOptionsFromResolutions(
+				isAndroid ? null : mediaInfo?.availableResolutions,
+			),
+		[isAndroid, mediaInfo?.availableResolutions],
+	);
+	const selectedFormatOption = resolveFormatOption(
+		format,
+		dynamicFormatOptions,
+	);
 
 	const optionsVisibility: DownloadOptionsVisibility = {
 		showMetadata: !isAndroid,
@@ -159,6 +252,48 @@ export function WebDownloaderForm() {
 		setCustomFilename("");
 		setOptionsState({ ...INITIAL_DOWNLOAD_OPTIONS_STATE });
 		setShowOptions(false);
+	};
+
+	const handleDownloadPlaylistSelected = (
+		entries: PlaylistEntry[],
+		playlistTitle: string,
+	) => {
+		const baseOptions =
+			buildDownloadOptionsPayload(optionsState, optionsVisibility) ?? {};
+
+		for (const entry of entries) {
+			const itemOptions: DownloadOptions = {
+				...baseOptions,
+				...(isAndroid ? {} : { subfolder: playlistTitle }),
+				...(format === "mp3" && entry.thumbnailUrl
+					? {
+							embedThumbnail: true,
+							thumbnailUrl:
+								optionsState.customCoverDataUrl ?? entry.thumbnailUrl,
+						}
+					: {}),
+			};
+			queue.enqueue({
+				title: entry.title,
+				subtitle: entry.channel ?? playlistTitle,
+				thumbnailUrl: entry.thumbnailUrl,
+				formatLabel: isAndroid
+					? "MP4"
+					: selectedFormatOption.shortLabel,
+				payload: {
+					url: entry.url,
+					mediaInfo: null,
+					customFilename: "",
+					options: itemOptions,
+					format: isAndroid ? null : format,
+				},
+			});
+		}
+
+		queue.startQueue();
+		setUrl("");
+		setPlaylistInfo(null);
+		setDismissedPlaylistId(null);
 	};
 
 	const handlePasteUrl = async () => {
@@ -343,6 +478,26 @@ export function WebDownloaderForm() {
 					</div>
 				</div>
 
+				{/* Panel de Playlist detectada */}
+				{hasActivePlaylist && (
+					<div className="mt-2.5">
+						<PlaylistPanel
+							playlist={playlistInfo}
+							isLoading={isLoadingPlaylist}
+							error={playlistError}
+							formatLabel={
+								isAndroid ? "Video" : selectedFormatOption.shortLabel
+							}
+							onDownloadSelected={handleDownloadPlaylistSelected}
+							onDismiss={
+								playlistMeta.isPlaylistOnly
+									? undefined
+									: () => setDismissedPlaylistId(playlistMeta.playlistId)
+							}
+						/>
+					</div>
+				)}
+
 				{/* Validation hint */}
 				<div
 					className={`grid transition-[grid-template-rows,opacity,margin] duration-150 ease-out ${showInvalidHint
@@ -384,6 +539,8 @@ export function WebDownloaderForm() {
 					<FormatSelector
 						value={format}
 						disabled={false}
+						availableResolutions={mediaInfo?.availableResolutions ?? null}
+						isLoadingResolutions={isLoadingInfo && parsedUrl.isValid}
 						onChange={setFormat}
 					/>
 				)}

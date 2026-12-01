@@ -20,6 +20,7 @@ export interface WebMediaInfo {
 	downloadUrl: string;
 	extension: string;
 	quality: string | null;
+	availableResolutions?: number[] | null;
 }
 
 interface AndroidExportResult {

@@ -7,18 +7,19 @@ use crate::downloader::api::{
 use crate::downloader::control::{DownloadControl, DOWNLOAD_CANCELLED_ERR};
 #[cfg(desktop)]
 use crate::downloader::desktop_downloader::{
-    download_with_ytdlp, extract_metadata, DesktopDownloadRequest,
+    download_with_ytdlp, extract_metadata, extract_playlist_info, send_desktop_notification,
+    DesktopDownloadRequest,
 };
 use crate::downloader::filesystem::{
     extension_for_format, resolve_unique_path, sanitize_filename, stream_download_to_disk,
 };
 use crate::downloader::metadata_tags::{fetch_cover_art, write_mp3_id3_tags};
 use crate::downloader::models::{
-    DownloadOptions, DownloadProgressEvent, VideoMetadata, YouTubeSearchItem,
+    DownloadOptions, DownloadProgressEvent, PlaylistInfo, VideoMetadata, YouTubeSearchItem,
     DOWNLOAD_PROGRESS_EVENT,
 };
 use crate::downloader::web_api::{fetch_web_media, WebMediaInfo};
-use crate::downloader::youtube_search::search_youtube;
+use crate::downloader::youtube_search::{fetch_youtube_playlist_direct, search_youtube};
 
 #[tauri::command]
 pub fn cancel_download(control: State<'_, DownloadControl>) {
@@ -120,6 +121,11 @@ pub async fn get_web_media_info(app: AppHandle, url: String) -> Result<WebMediaI
                     download_url: meta.direct_url.unwrap_or_else(|| clean_url.to_string()),
                     extension: meta.default_extension,
                     quality,
+                    available_resolutions: if meta.available_resolutions.is_empty() {
+                        None
+                    } else {
+                        Some(meta.available_resolutions)
+                    },
                 });
             }
             Err(ytdlp_err) => {
@@ -365,6 +371,7 @@ pub async fn start_web_download(
                 metadata: merged_options.metadata.as_ref(),
                 embed_thumbnail: merged_options.embed_thumbnail.unwrap_or(false),
                 thumbnail_url: merged_options.thumbnail_url.as_deref(),
+                subfolder: merged_options.subfolder.as_deref(),
             },
         )
         .await;
@@ -447,6 +454,61 @@ pub async fn get_video_info(
     fetch_video_metadata(clean_url, video_id.as_deref()).await
 }
 
+/// RETURNS THE REAL VIDEO RESOLUTIONS AVAILABLE FOR A URL ON DESKTOP (OR DEFAULT 1080/720 ON MOBILE).
+#[tauri::command]
+pub async fn get_available_resolutions(app: AppHandle, url: String) -> Result<Vec<u32>, String> {
+    let clean_url = url.trim();
+    if clean_url.is_empty()
+        || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
+    {
+        return Err("URL inválida".to_string());
+    }
+
+    #[cfg(desktop)]
+    {
+        let meta = extract_metadata(&app, clean_url).await?;
+        Ok(meta.available_resolutions)
+    }
+
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        Ok(vec![1080, 720])
+    }
+}
+
+/// EXTRACTS THE TITLE AND VIDEO LIST OF A PLAYLIST (YT-DLP WITH DIRECT YOUTUBE FALLBACK ON PC, DIRECT YOUTUBE ON ANDROID).
+#[tauri::command]
+pub async fn get_playlist_info(app: AppHandle, url: String) -> Result<PlaylistInfo, String> {
+    let clean_url = url.trim();
+    if clean_url.is_empty()
+        || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
+    {
+        return Err("Ingresa una URL de playlist válida (http:// o https://).".to_string());
+    }
+
+    #[cfg(desktop)]
+    {
+        match extract_playlist_info(&app, clean_url).await {
+            Ok(info) => Ok(info),
+            Err(ytdlp_err) => {
+                if is_youtube_url(clean_url) {
+                    if let Ok(direct_info) = fetch_youtube_playlist_direct(clean_url).await {
+                        return Ok(direct_info);
+                    }
+                }
+                Err(ytdlp_err)
+            }
+        }
+    }
+
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        fetch_youtube_playlist_direct(clean_url).await
+    }
+}
+
 const ALLOWED_FORMATS: &[&str] = &["mp3", "720", "1080"];
 
 fn normalize_rapidapi_format(raw: &str) -> Option<&'static str> {
@@ -460,6 +522,11 @@ fn normalize_rapidapi_format(raw: &str) -> Option<&'static str> {
 fn emit_and_fail(app: &AppHandle, err: String) -> String {
     eprintln!("[downloader] Error: {err}");
     let _ = app.emit(DOWNLOAD_PROGRESS_EVENT, DownloadProgressEvent::error(&err));
+    #[cfg(desktop)]
+    {
+        let summary: String = err.lines().next().unwrap_or(&err).chars().take(140).collect();
+        send_desktop_notification(app, "Error en la descarga", &summary);
+    }
     err
 }
 
@@ -605,6 +672,7 @@ pub async fn start_download(
                 metadata: merged_options.metadata.as_ref(),
                 embed_thumbnail: merged_options.embed_thumbnail.unwrap_or(false),
                 thumbnail_url: merged_options.thumbnail_url.as_deref(),
+                subfolder: merged_options.subfolder.as_deref(),
             },
         )
         .await;
