@@ -8,6 +8,7 @@ import {
 	type DownloadProgressEvent,
 	type DownloadState,
 } from "../downloader/types";
+import type { DownloadRunOutcome } from "../downloader/useDownloadQueue";
 import { mimeTypeForExtension, parseWebUrl } from "./webUtils";
 
 export interface WebMediaInfo {
@@ -175,7 +176,7 @@ export function useWebDownloader() {
 			customFilename?: string,
 			options?: DownloadOptions | null,
 			format?: DownloadFormat | null,
-		): Promise<void> => {
+		): Promise<DownloadRunOutcome> => {
 			const trimmedUrl = url.trim();
 			const trimmedName = customFilename?.trim() ?? "";
 
@@ -187,7 +188,7 @@ export function useWebDownloader() {
 					message: msg,
 					error: msg,
 				});
-				return;
+				return { status: "error", error: msg };
 			}
 
 			setState({
@@ -240,6 +241,7 @@ export function useWebDownloader() {
 					message: `Guardado en Descargas: ${finalName}`,
 					error: null,
 				}));
+				return { status: "completed" };
 			} catch (err: unknown) {
 				const errorMessage =
 					typeof err === "string"
@@ -254,7 +256,7 @@ export function useWebDownloader() {
 						stage: "cancelled",
 						message: "Descarga cancelada.",
 					});
-					return;
+					return { status: "cancelled" };
 				}
 
 				setState((prev) => ({
@@ -263,6 +265,7 @@ export function useWebDownloader() {
 					message: errorMessage,
 					error: errorMessage,
 				}));
+				return { status: "error", error: errorMessage };
 			}
 		},
 		[],

@@ -5,6 +5,7 @@ import {
 	type DownloadProgressEvent,
 	type DownloadState,
 } from "./types";
+import type { DownloadRunOutcome } from "./useDownloadQueue";
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -55,7 +56,7 @@ export interface UseDownloaderReturn {
 		format: DownloadFormat,
 		customFilename?: string,
 		options?: DownloadOptions | null,
-	) => Promise<void>;
+	) => Promise<DownloadRunOutcome>;
 	cancelDownload: () => Promise<void>;
 	pauseDownload: () => Promise<void>;
 	resumeDownload: () => Promise<void>;
@@ -128,18 +129,19 @@ export function useDownloader(): UseDownloaderReturn {
 			format: DownloadFormat,
 			customFilename?: string,
 			options?: DownloadOptions | null,
-		): Promise<void> => {
+		): Promise<DownloadRunOutcome> => {
 			const trimmedUrl = url.trim();
 			const trimmedName = customFilename?.trim() ?? "";
 
 			if (!trimmedUrl) {
+				const msg = "Por favor ingresa un enlace de YouTube.";
 				setState({
 					...INITIAL_STATE,
 					stage: "error",
-					message: "Por favor ingresa un enlace de YouTube.",
-					error: "Por favor ingresa un enlace de YouTube.",
+					message: msg,
+					error: msg,
 				});
-				return;
+				return { status: "error", error: msg };
 			}
 
 			if (!isValidYouTubeUrl(trimmedUrl)) {
@@ -151,7 +153,7 @@ export function useDownloader(): UseDownloaderReturn {
 					message: msg,
 					error: msg,
 				});
-				return;
+				return { status: "error", error: msg };
 			}
 
 			setState({
@@ -201,6 +203,7 @@ export function useDownloader(): UseDownloaderReturn {
 					message: `Guardado en Descargas: ${finalName}`,
 					error: null,
 				}));
+				return { status: "completed" };
 			} catch (err: unknown) {
 				const errorMessage =
 					typeof err === "string"
@@ -215,7 +218,7 @@ export function useDownloader(): UseDownloaderReturn {
 						stage: "cancelled",
 						message: "Descarga cancelada.",
 					});
-					return;
+					return { status: "cancelled" };
 				}
 
 				setState((prev) => ({
@@ -224,6 +227,7 @@ export function useDownloader(): UseDownloaderReturn {
 					message: errorMessage,
 					error: errorMessage,
 				}));
+				return { status: "error", error: errorMessage };
 			}
 		},
 		[],

@@ -1,10 +1,11 @@
-import { AlertTriangle, Check, ClipboardPaste, Clock, Download, Globe, Link2, Loader2, User, X, } from "lucide-react";
-import { useWebDownloader, useWebMediaInfo } from "./useWebDownloader";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Check, ClipboardPaste, Clock, Download, Globe, Link2, ListPlus, Loader2, User, X, } from "lucide-react";
+import { useWebDownloader, useWebMediaInfo, type WebMediaInfo } from "./useWebDownloader";
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { parseWebUrl, SUPPORTED_PLATFORMS_LABEL } from "./webUtils";
 import {
 	buildDownloadOptionsPayload,
 	DownloadOptionsPanel,
+	DownloadQueuePanel,
 	DownloadStatus,
 	FORMAT_OPTIONS,
 	FormatSelector,
@@ -12,12 +13,22 @@ import {
 	hasDownloadOptionsErrors,
 	INITIAL_DOWNLOAD_OPTIONS_STATE,
 	isAndroidRuntime,
+	useDownloadQueue,
 	validateDownloadOptionsState,
 	type DownloadFormat,
+	type DownloadOptions,
 	type DownloadOptionsFormState,
 	type DownloadOptionsVisibility,
 } from "../downloader";
 import { m } from "motion/react";
+
+interface WebQueuePayload {
+	url: string;
+	mediaInfo: WebMediaInfo | null;
+	customFilename: string;
+	options: DownloadOptions | null;
+	format: DownloadFormat | null;
+}
 
 export function WebDownloaderForm() {
 	const [url, setUrl] = useState<string>("");
@@ -69,7 +80,26 @@ export function WebDownloaderForm() {
 
 	useEffect(() => {
 		setThumbFailed(false);
+		setOptionsState((prev) =>
+			prev.customCoverDataUrl || prev.customCoverName
+				? { ...prev, customCoverDataUrl: null, customCoverName: null }
+				: prev,
+		);
 	}, [mediaInfo?.thumbnailUrl, url]);
+
+	const runQueuedWebItem = useCallback(
+		(payload: WebQueuePayload) =>
+			startDownload(
+				payload.url,
+				payload.mediaInfo,
+				payload.customFilename,
+				payload.options,
+				payload.format,
+			),
+		[startDownload],
+	);
+
+	const queue = useDownloadQueue<WebQueuePayload>(runQueuedWebItem, isBusy);
 
 	const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
@@ -93,6 +123,42 @@ export function WebDownloaderForm() {
 			payloadOptions,
 			isAndroid ? null : format,
 		);
+	};
+
+	const handleAddToQueue = () => {
+		if (!parsedUrl.isValid) return;
+		const optionErrors = validateDownloadOptionsState(
+			optionsState,
+			optionsVisibility,
+		);
+		if (hasDownloadOptionsErrors(optionErrors)) {
+			setShowOptions(true);
+			return;
+		}
+		const payloadOptions = buildDownloadOptionsPayload(
+			optionsState,
+			optionsVisibility,
+			mediaInfo?.thumbnailUrl,
+		);
+		queue.enqueue({
+			title: customFilename.trim() || mediaInfo?.title || url.trim(),
+			subtitle: mediaInfo?.platform ?? parsedUrl.platform,
+			thumbnailUrl: mediaInfo?.thumbnailUrl ?? null,
+			formatLabel: isAndroid
+				? (mediaInfo?.extension ?? "mp4").toUpperCase()
+				: selectedFormatOption.shortLabel,
+			payload: {
+				url: url.trim(),
+				mediaInfo,
+				customFilename,
+				options: payloadOptions,
+				format: isAndroid ? null : format,
+			},
+		});
+		setUrl("");
+		setCustomFilename("");
+		setOptionsState({ ...INITIAL_DOWNLOAD_OPTIONS_STATE });
+		setShowOptions(false);
 	};
 
 	const handlePasteUrl = async () => {
@@ -153,12 +219,11 @@ export function WebDownloaderForm() {
 						aria-label="Enlace del video"
 						placeholder="Instagram, TikTok, X, Facebook, Pinterest..."
 						value={url}
-						disabled={isBusy}
 						onChange={(e) => setUrl(e.target.value)}
 						className="h-full w-full min-w-0 bg-transparent text-sm font-medium text-base-content placeholder:font-normal placeholder:text-base-content/45 focus:outline-none disabled:cursor-not-allowed sm:text-[15px]"
 					/>
 
-					{hasText && !isBusy && (
+					{hasText && (
 						<button
 							type="button"
 							onClick={() => setUrl("")}
@@ -171,9 +236,8 @@ export function WebDownloaderForm() {
 
 					<m.button
 						type="button"
-						whileTap={isBusy ? undefined : { scale: 0.96 }}
+						whileTap={{ scale: 0.96 }}
 						onClick={handlePasteUrl}
-						disabled={isBusy}
 						aria-label="Pegar enlace"
 						className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${justPasted
 								? "bg-success/15 text-success"
@@ -319,7 +383,7 @@ export function WebDownloaderForm() {
 				{!isAndroid && (
 					<FormatSelector
 						value={format}
-						disabled={isBusy}
+						disabled={false}
 						onChange={setFormat}
 					/>
 				)}
@@ -327,10 +391,19 @@ export function WebDownloaderForm() {
 				<DownloadOptionsPanel
 					idPrefix="web"
 					isOpen={showOptions}
-					disabled={isBusy}
+					disabled={false}
 					extensionPreview={extensionPreview}
 					customFilename={customFilename}
 					defaultThumbnailUrl={mediaInfo?.thumbnailUrl ?? null}
+					defaultMetadata={
+						mediaInfo
+							? {
+									title: mediaInfo.title,
+									artist: mediaInfo.author,
+								}
+							: null
+					}
+					mediaDurationSeconds={mediaInfo?.durationSeconds ?? null}
 					options={optionsState}
 					showMetadata={optionsVisibility.showMetadata}
 					showEmbedThumbnail={optionsVisibility.showEmbedThumbnail}
@@ -343,35 +416,50 @@ export function WebDownloaderForm() {
 					onOptionsChange={setOptionsState}
 				/>
 
-				{/* Primary CTA */}
-				<m.button
-					type="submit"
-					disabled={isBusy || !hasText}
-					whileTap={isBusy || !hasText ? undefined : { scale: 0.985 }}
-					transition={{ duration: 0.12 }}
-					className={`flex h-13 w-full items-center justify-center gap-2 rounded-2xl px-5 text-sm font-bold transition-all sm:text-[15px] ${isBusy
-							? "cursor-wait bg-primary/85 text-primary-content"
-							: hasText
-								? "cursor-pointer bg-primary text-primary-content shadow-md shadow-primary/25 hover:brightness-105"
-								: "cursor-not-allowed border border-base-300/90 bg-base-100/70 text-base-content/40"
-						}`}
-				>
-					{isBusy ? (
-						<>
-							<Loader2 className="h-4.5 w-4.5 animate-spin" />
-							<span>Descargando...</span>
-						</>
-					) : (
-						<>
-							<Download className="h-4.5 w-4.5" />
-							<span>
-								{isAndroid
-									? "Descargar video"
-									: `Descargar ${selectedFormatOption.shortLabel}`}
-							</span>
-						</>
-					)}
-				</m.button>
+				{/* Primary CTA + Queue button */}
+				<div className="flex items-center gap-2">
+					<m.button
+						type="submit"
+						disabled={isBusy || !hasText}
+						whileTap={isBusy || !hasText ? undefined : { scale: 0.985 }}
+						transition={{ duration: 0.12 }}
+						className={`flex h-13 flex-1 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-bold transition-all sm:text-[15px] ${isBusy
+								? "cursor-wait bg-primary/85 text-primary-content"
+								: hasText
+									? "cursor-pointer bg-primary text-primary-content shadow-md shadow-primary/25 hover:brightness-105"
+									: "cursor-not-allowed border border-base-300/90 bg-base-100/70 text-base-content/40"
+							}`}
+					>
+						{isBusy ? (
+							<>
+								<Loader2 className="h-4.5 w-4.5 animate-spin" />
+								<span>Descargando...</span>
+							</>
+						) : (
+							<>
+								<Download className="h-4.5 w-4.5" />
+								<span>
+									{isAndroid
+										? "Descargar video"
+										: `Descargar ${selectedFormatOption.shortLabel}`}
+								</span>
+							</>
+						)}
+					</m.button>
+
+					<m.button
+						type="button"
+						disabled={!parsedUrl.isValid}
+						whileTap={!parsedUrl.isValid ? undefined : { scale: 0.97 }}
+						onClick={handleAddToQueue}
+						title="Añadir a la cola de descargas"
+						aria-label="Añadir a la cola de descargas"
+						className="inline-flex h-13 shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-base-300/90 bg-base-100/80 px-3.5 text-xs font-bold text-base-content/85 transition-colors hover:border-primary/50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-45 sm:px-4 sm:text-sm"
+					>
+						<ListPlus className="h-4.5 w-4.5" />
+						<span className="hidden sm:inline">Cola</span>
+					</m.button>
+				</div>
 			</div>
 
 			{/* 3. Live Status & Progress */}
@@ -381,6 +469,20 @@ export function WebDownloaderForm() {
 				onCancel={cancelDownload}
 				onPause={pauseDownload}
 				onResume={resumeDownload}
+			/>
+
+			{/* 4. Download Queue */}
+			<DownloadQueuePanel
+				items={queue.items}
+				isRunning={queue.isRunning}
+				isBusy={isBusy}
+				pendingCount={queue.pendingCount}
+				completedCount={queue.completedCount}
+				onStartQueue={queue.startQueue}
+				onRemoveItem={queue.removeItem}
+				onRetryItem={queue.retryItem}
+				onClearCompleted={queue.clearCompleted}
+				onClearAll={queue.clearAll}
 			/>
 		</m.form>
 	);

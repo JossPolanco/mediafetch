@@ -1,12 +1,25 @@
 export { DownloaderForm } from "./DownloaderForm";
 export {
 	DownloadOptionsPanel,
+	type DefaultMetadataSuggestion,
 	type DownloadOptionsPanelProps,
 } from "./DownloadOptionsPanel";
+export {
+	DownloadQueuePanel,
+	type DownloadQueuePanelProps,
+} from "./DownloadQueuePanel";
 export { DownloadStatus } from "./DownloadStatus";
 export { FormatSelector } from "./FormatSelector";
+export { TrimRangeSlider, type TrimRangeSliderProps } from "./TrimRangeSlider";
 export { YouTubeSearchResults } from "./YouTubeSearchResults";
 export { useDownloader } from "./useDownloader";
+export {
+	useDownloadQueue,
+	type DownloadRunOutcome,
+	type NewQueueItemInput,
+	type QueueItem,
+	type QueueItemStatus,
+} from "./useDownloadQueue";
 export {
 	formatDuration,
 	useVideoMetadata,
@@ -30,10 +43,12 @@ export {
 	countActiveDownloadOptions,
 	DOWNLOAD_PROGRESS_EVENT,
 	FORMAT_OPTIONS,
+	formatSecondsToTimestamp,
 	hasDownloadOptionsErrors,
 	INITIAL_DOWNLOAD_OPTIONS_STATE,
 	isAndroidRuntime,
 	MP3_BITRATE_OPTIONS,
+	parseTimestampToSeconds,
 	validateDownloadOptionsState,
 	type DownloadFormat,
 	type DownloadOptions,

@@ -16,7 +16,7 @@ use tauri_plugin_shell::ShellExt;
 use crate::downloader::api::build_http_client;
 use crate::downloader::control::{DownloadControl, PauseOrCancel, DOWNLOAD_CANCELLED_ERR};
 use crate::downloader::filesystem::{resolve_unique_path, sanitize_filename};
-use crate::downloader::metadata_tags::{fetch_cover_art, write_mp3_id3_tags};
+use crate::downloader::metadata_tags::{fetch_cover_art, write_mp3_id3_tags, CoverArt};
 use crate::downloader::models::{
     validate_trim_range, DownloadProgressEvent, MediaMetadataTags, DOWNLOAD_PROGRESS_EVENT,
 };
@@ -477,10 +477,26 @@ fn extract_available_resolutions(json: &Value) -> Vec<u32> {
     heights.into_iter().rev().collect()
 }
 
+/// PICKS THE BEST THUMBNAIL URL, PREFERRING JPEG OR PNG OVER WEBP FOR MAXIMUM PLAYER COMPATIBILITY.
 fn extract_thumbnail_url(json: &Value) -> Option<String> {
+    if let Some(arr) = json.get("thumbnails").and_then(Value::as_array) {
+        if let Some(jpg_or_png) = arr.iter().rev().find_map(|item| {
+            let url = non_empty_str(item.get("url"))?;
+            let path = url.split('?').next().unwrap_or(&url).to_ascii_lowercase();
+            if path.ends_with(".jpg") || path.ends_with(".jpeg") || path.ends_with(".png") {
+                Some(url)
+            } else {
+                None
+            }
+        }) {
+            return Some(jpg_or_png);
+        }
+    }
+
     if let Some(url) = non_empty_str(json.get("thumbnail")) {
         return Some(url);
     }
+
     json.get("thumbnails")
         .and_then(Value::as_array)
         .and_then(|arr| {
@@ -573,6 +589,65 @@ pub async fn extract_metadata(
     })
 }
 
+/// CONVERTS NON-JPEG/PNG COVER IMAGES (SUCH AS WEBP OR AVIF FROM TIKTOK/INSTAGRAM/YOUTUBE)
+/// INTO STANDARD JPEG USING THE FFMPEG SIDECAR SO WINDOWS EXPLORER AND ALL PLAYERS DISPLAY THEM.
+async fn ensure_compatible_cover_art(app: &AppHandle, cover: CoverArt) -> CoverArt {
+    if cover.mime_type == "image/jpeg" || cover.mime_type == "image/png" {
+        return cover;
+    }
+
+    let tmp_dir = std::env::temp_dir();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let in_path = tmp_dir.join(format!("ytdl_cover_in_{stamp}.img"));
+    let out_path = tmp_dir.join(format!("ytdl_cover_out_{stamp}.jpg"));
+
+    if tokio::fs::write(&in_path, &cover.data).await.is_err() {
+        return cover;
+    }
+
+    let converted = async {
+        let cmd = app.shell().sidecar(FFMPEG_SIDECAR).ok()?;
+        let output = cmd
+            .args([
+                "-y",
+                "-i",
+                &in_path.to_string_lossy(),
+                "-frames:v",
+                "1",
+                "-pix_fmt",
+                "yuvj420p",
+                "-q:v",
+                "2",
+                &out_path.to_string_lossy(),
+            ])
+            .output()
+            .await
+            .ok()?;
+
+        if !output.status.success() {
+            return None;
+        }
+
+        let jpg_bytes = tokio::fs::read(&out_path).await.ok()?;
+        if jpg_bytes.is_empty() {
+            return None;
+        }
+        Some(CoverArt {
+            mime_type: "image/jpeg".to_string(),
+            data: jpg_bytes,
+        })
+    }
+    .await;
+
+    let _ = tokio::fs::remove_file(&in_path).await;
+    let _ = tokio::fs::remove_file(&out_path).await;
+
+    converted.unwrap_or(cover)
+}
+
 /// APPLIES CUSTOM METADATA TAGS AND OPTIONAL MP3 COVER ART TO A DESKTOP DOWNLOADED FILE.
 /// USES PURE-RUST ID3V2.3 FOR MP3 AND FAST LOSSLESS FFMPEG REMUXING (-C COPY) FOR VIDEO CONTAINERS.
 async fn apply_desktop_metadata_tags(
@@ -594,7 +669,7 @@ async fn apply_desktop_metadata_tags(
             if let Some(thumb_url) = thumbnail_url {
                 match build_http_client() {
                     Ok(client) => match fetch_cover_art(&client, thumb_url).await {
-                        Ok(art) => Some(art),
+                        Ok(art) => Some(ensure_compatible_cover_art(app, art).await),
                         Err(e) => {
                             eprintln!("[desktop-downloader] No se pudo descargar la carátula MP3: {e}");
                             None
@@ -1069,10 +1144,32 @@ pub async fn download_with_ytdlp(
                 Some(99.0),
             ),
         );
+
+        // ENSURE MP3 FILES KEEP AT LEAST TITLE AND ARTIST TAGS WHEN EMBEDDING COVER ART
+        let mut effective_tags = req.metadata.cloned().unwrap_or_default();
+        if effective_tags
+            .title
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            effective_tags.title = Some(metadata.title.clone());
+        }
+        if effective_tags
+            .artist
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            effective_tags.artist = metadata.channel.clone();
+        }
+
         if let Err(e) = apply_desktop_metadata_tags(
             app,
             &final_path_buf,
-            req.metadata,
+            Some(&effective_tags),
             req.embed_thumbnail,
             resolved_thumb_url,
         )

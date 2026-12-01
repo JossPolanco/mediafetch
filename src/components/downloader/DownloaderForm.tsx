@@ -1,25 +1,24 @@
-import { AlertTriangle, Check, ClipboardPaste, Clock, Download, Link2, Loader2, RefreshCw, Search, Sparkles, User, X, } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from "react";
+import { buildDownloadOptionsPayload, FORMAT_OPTIONS, hasDownloadOptionsErrors, INITIAL_DOWNLOAD_OPTIONS_STATE, isAndroidRuntime, parseTimestampToSeconds, validateDownloadOptionsState, type DownloadFormat, type DownloadOptions, type DownloadOptionsFormState, type DownloadOptionsVisibility, } from "./types";
+import { AlertTriangle, Check, ClipboardPaste, Clock, Download, Link2, ListPlus, Loader2, RefreshCw, Search, Sparkles, User, X, } from "lucide-react";
+import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useYouTubeSearch, type YouTubeSearchItem } from "./useYouTubeSearch";
 import { detectYouTubeInputMode, parseYouTubeUrl } from "./youtubeUtils";
 import { formatDuration, useVideoMetadata } from "./useVideoMetadata";
 import { YouTubeSearchResults } from "./YouTubeSearchResults";
-import {
-	buildDownloadOptionsPayload,
-	FORMAT_OPTIONS,
-	hasDownloadOptionsErrors,
-	INITIAL_DOWNLOAD_OPTIONS_STATE,
-	isAndroidRuntime,
-	validateDownloadOptionsState,
-	type DownloadFormat,
-	type DownloadOptionsFormState,
-	type DownloadOptionsVisibility,
-} from "./types";
 import { DownloadOptionsPanel } from "./DownloadOptionsPanel";
+import { DownloadQueuePanel } from "./DownloadQueuePanel";
+import { useDownloadQueue } from "./useDownloadQueue";
 import { DownloadStatus } from "./DownloadStatus";
 import { FormatSelector } from "./FormatSelector";
 import { useDownloader } from "./useDownloader";
 import { m } from "motion/react";
+
+interface YouTubeQueuePayload {
+	url: string;
+	format: DownloadFormat;
+	customFilename: string;
+	options: DownloadOptions | null;
+}
 
 const KIND_LABELS = {
 	video: "YouTube",
@@ -95,10 +94,32 @@ export function DownloaderForm() {
 	}, [inputMode, parsedUrl, inputValue, isSearchMode, selectedSearchVideo]);
 
 	const hasSelectedVideo = activeDownloadUrl !== null;
-	const controlsDisabled = isBusy || !hasSelectedVideo;
+	const controlsDisabled = !hasSelectedVideo;
+	const downloadDisabled = isBusy || !hasSelectedVideo;
+
+	const runQueuedYouTubeItem = useCallback(
+		(payload: YouTubeQueuePayload) =>
+			startDownload(
+				payload.url,
+				payload.format,
+				payload.customFilename,
+				payload.options,
+			),
+		[startDownload],
+	);
+
+	const queue = useDownloadQueue<YouTubeQueuePayload>(
+		runQueuedYouTubeItem,
+		isBusy,
+	);
 
 	useEffect(() => {
 		setThumbFailed(false);
+		setOptionsState((prev) =>
+			prev.customCoverDataUrl || prev.customCoverName
+				? { ...prev, customCoverDataUrl: null, customCoverName: null }
+				: prev,
+		);
 	}, [parsedUrl.videoId, selectedSearchVideo?.videoId]);
 
 	useEffect(() => {
@@ -165,6 +186,43 @@ export function DownloaderForm() {
 		);
 	};
 
+	const handleAddToQueue = () => {
+		if (!activeDownloadUrl) return;
+		const optionErrors = validateDownloadOptionsState(
+			optionsState,
+			optionsVisibility,
+		);
+		if (hasDownloadOptionsErrors(optionErrors)) {
+			setShowOptions(true);
+			return;
+		}
+		const payloadOptions = buildDownloadOptionsPayload(
+			optionsState,
+			optionsVisibility,
+			activeCard?.thumbnailUrl,
+		);
+		queue.enqueue({
+			title:
+				customFilename.trim() ||
+				activeCard?.title ||
+				activeDownloadUrl,
+			subtitle: activeCard?.channel ?? undefined,
+			thumbnailUrl: activeCard?.thumbnailUrl ?? null,
+			formatLabel: selectedOption.shortLabel,
+			payload: {
+				url: activeDownloadUrl,
+				format,
+				customFilename,
+				options: payloadOptions,
+			},
+		});
+		setInputValue("");
+		setSelectedSearchVideo(null);
+		setCustomFilename("");
+		setOptionsState({ ...INITIAL_DOWNLOAD_OPTIONS_STATE });
+		setShowOptions(false);
+	};
+
 	const handlePasteUrl = async () => {
 		try {
 			const clipboardText = await navigator.clipboard.readText();
@@ -191,6 +249,7 @@ export function DownloaderForm() {
 				thumbnailUrl: parsedUrl.thumbnailUrl ?? metadata?.thumbnailUrl ?? null,
 				title: metadata?.title ?? null,
 				channel: metadata?.channel ?? null,
+				durationSeconds: metadata?.durationSeconds ?? null,
 				durationText:
 					metadata?.durationSeconds != null
 						? formatDuration(metadata.durationSeconds)
@@ -201,11 +260,15 @@ export function DownloaderForm() {
 		}
 
 		if (isSearchMode && selectedSearchVideo) {
+			const parsedSecs = selectedSearchVideo.durationText
+				? parseTimestampToSeconds(selectedSearchVideo.durationText)
+				: null;
 			return {
 				fromSearch: true,
 				thumbnailUrl: selectedSearchVideo.thumbnailUrl,
 				title: selectedSearchVideo.title,
 				channel: selectedSearchVideo.channel,
+				durationSeconds: parsedSecs != null ? Math.round(parsedSecs) : null,
 				durationText: selectedSearchVideo.durationText,
 				kind: "video" as const,
 				isLoading: false,
@@ -265,13 +328,12 @@ export function DownloaderForm() {
 						aria-label="Enlace de YouTube o nombre del video"
 						placeholder="Pega un enlace o busca un video..."
 						value={inputValue}
-						disabled={isBusy}
 						onChange={(e) => handleInputChange(e.target.value)}
 						onKeyDown={handleInputKeyDown}
 						className="h-full w-full min-w-0 bg-transparent text-sm font-medium text-base-content placeholder:font-normal placeholder:text-base-content/45 focus:outline-none disabled:cursor-not-allowed sm:text-[15px]"
 					/>
 
-					{hasText && !isBusy && (
+					{hasText && (
 						<button
 							type="button"
 							onClick={handleClearInput}
@@ -285,9 +347,9 @@ export function DownloaderForm() {
 					{showSearchButton ? (
 						<m.button
 							type="button"
-							whileTap={isBusy ? undefined : { scale: 0.96 }}
+							whileTap={{ scale: 0.96 }}
 							onClick={searchNow}
-							disabled={isBusy || inputValue.trim().length < 2}
+							disabled={inputValue.trim().length < 2}
 							aria-label="Buscar en YouTube"
 							className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-primary/12 px-3 text-xs font-semibold text-primary transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50"
 						>
@@ -301,9 +363,8 @@ export function DownloaderForm() {
 					) : (
 						<m.button
 							type="button"
-							whileTap={isBusy ? undefined : { scale: 0.96 }}
+							whileTap={{ scale: 0.96 }}
 							onClick={handlePasteUrl}
-							disabled={isBusy}
 							aria-label="Pegar enlace"
 							className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${justPasted
 								? "bg-success/15 text-success"
@@ -480,6 +541,15 @@ export function DownloaderForm() {
 					extensionPreview={extensionPreview}
 					customFilename={customFilename}
 					defaultThumbnailUrl={activeCard?.thumbnailUrl ?? null}
+					defaultMetadata={
+						activeCard
+							? {
+								title: activeCard.title,
+								artist: activeCard.channel,
+							}
+							: null
+					}
+					mediaDurationSeconds={activeCard?.durationSeconds ?? null}
 					options={optionsState}
 					showMetadata={optionsVisibility.showMetadata}
 					showEmbedThumbnail={optionsVisibility.showEmbedThumbnail}
@@ -492,36 +562,51 @@ export function DownloaderForm() {
 					onOptionsChange={setOptionsState}
 				/>
 
-				{/* Primary CTA */}
-				<m.button
-					type="submit"
-					disabled={controlsDisabled}
-					whileTap={controlsDisabled ? undefined : { scale: 0.985 }}
-					transition={{ duration: 0.12 }}
-					className={`flex h-13 w-full items-center justify-center gap-2 rounded-2xl px-5 text-sm font-bold transition-all sm:text-[15px] ${isBusy
-						? "cursor-wait bg-primary/85 text-primary-content"
-						: hasSelectedVideo
-							? "cursor-pointer bg-primary text-primary-content shadow-md shadow-primary/25 hover:brightness-105"
-							: "cursor-not-allowed border border-base-300/90 bg-base-100/70 text-base-content/40"
-						}`}
-				>
-					{isBusy ? (
-						<>
-							<Loader2 className="h-4.5 w-4.5 animate-spin" />
-							<span>Descargando...</span>
-						</>
-					) : !hasSelectedVideo && isSearchMode ? (
-						<>
-							<Search className="h-4.5 w-4.5" />
-							<span>Selecciona un video</span>
-						</>
-					) : (
-						<>
-							<Download className="h-4.5 w-4.5" />
-							<span>Descargar {selectedOption.shortLabel}</span>
-						</>
-					)}
-				</m.button>
+				{/* Primary CTA + Queue button */}
+				<div className="flex items-center gap-2">
+					<m.button
+						type="submit"
+						disabled={downloadDisabled}
+						whileTap={downloadDisabled ? undefined : { scale: 0.985 }}
+						transition={{ duration: 0.12 }}
+						className={`flex h-13 flex-1 items-center justify-center gap-2 rounded-2xl px-5 text-sm font-bold transition-all sm:text-[15px] ${isBusy
+							? "cursor-wait bg-primary/85 text-primary-content"
+							: hasSelectedVideo
+								? "cursor-pointer bg-primary text-primary-content shadow-md shadow-primary/25 hover:brightness-105"
+								: "cursor-not-allowed border border-base-300/90 bg-base-100/70 text-base-content/40"
+							}`}
+					>
+						{isBusy ? (
+							<>
+								<Loader2 className="h-4.5 w-4.5 animate-spin" />
+								<span>Descargando...</span>
+							</>
+						) : !hasSelectedVideo && isSearchMode ? (
+							<>
+								<Search className="h-4.5 w-4.5" />
+								<span>Selecciona un video</span>
+							</>
+						) : (
+							<>
+								<Download className="h-4.5 w-4.5" />
+								<span>Descargar {selectedOption.shortLabel}</span>
+							</>
+						)}
+					</m.button>
+
+					<m.button
+						type="button"
+						disabled={!hasSelectedVideo}
+						whileTap={!hasSelectedVideo ? undefined : { scale: 0.97 }}
+						onClick={handleAddToQueue}
+						title="Añadir a la cola de descargas"
+						aria-label="Añadir a la cola de descargas"
+						className="inline-flex h-13 shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-base-300/90 bg-base-100/80 px-3.5 text-xs font-bold text-base-content/85 transition-colors hover:border-primary/50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-45 sm:px-4 sm:text-sm"
+					>
+						<ListPlus className="h-4.5 w-4.5" />
+						<span className="hidden sm:inline">Cola</span>
+					</m.button>
+				</div>
 			</div>
 
 			{/* 3. Live Status & Progress */}
@@ -531,6 +616,20 @@ export function DownloaderForm() {
 				onCancel={cancelDownload}
 				onPause={pauseDownload}
 				onResume={resumeDownload}
+			/>
+
+			{/* 4. Download Queue */}
+			<DownloadQueuePanel
+				items={queue.items}
+				isRunning={queue.isRunning}
+				isBusy={isBusy}
+				pendingCount={queue.pendingCount}
+				completedCount={queue.completedCount}
+				onStartQueue={queue.startQueue}
+				onRemoveItem={queue.removeItem}
+				onRetryItem={queue.retryItem}
+				onClearCompleted={queue.clearCompleted}
+				onClearAll={queue.clearAll}
 			/>
 		</m.form>
 	);

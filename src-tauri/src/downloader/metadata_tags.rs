@@ -174,6 +174,10 @@ pub async fn fetch_cover_art(client: &Client, url: &str) -> Result<CoverArt, Str
     let response = client
         .get(trimmed)
         .timeout(Duration::from_secs(10))
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        )
         .send()
         .await
         .map_err(|e| format!("No se pudo descargar la carátula: {e}"))?;

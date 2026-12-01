@@ -1,6 +1,7 @@
-import { AlertTriangle, Calendar, ChevronDown, Disc3, FileEdit, Gauge, Hash, Image, ImagePlus, Info, Languages, Music2, Play, RotateCcw, Scissors, SlidersHorizontal, Square, Tags, Timer, Type, User, X, } from "lucide-react";
+import { AlertTriangle, Calendar, ChevronDown, Disc3, FileEdit, Gauge, Hash, Image, ImagePlus, Info, Languages, Music2, Play, RotateCcw, Scissors, SlidersHorizontal, PencilSparkles, Square, Tags, Timer, Type, User, X, } from "lucide-react";
 import { countActiveDownloadOptions, hasDownloadOptionsErrors, INITIAL_DOWNLOAD_OPTIONS_STATE, MP3_BITRATE_OPTIONS, sanitizeLanguageInput, sanitizeTimestampInput, sanitizeTrackNumberInput, sanitizeYearInput, validateDownloadOptionsState, type DownloadOptionsFormState, type DownloadOptionsVisibility, type Mp3BitrateOption, } from "./types";
 import { type ChangeEvent, type HTMLAttributes, type ReactNode, useEffect, useRef, useState } from "react";
+import { TrimRangeSlider } from "./TrimRangeSlider";
 import { m } from "motion/react";
 
 const MAX_COVER_FILE_BYTES = 5 * 1024 * 1024;
@@ -185,6 +186,11 @@ function OptionToggleRow({
 	);
 }
 
+export interface DefaultMetadataSuggestion {
+	title?: string | null;
+	artist?: string | null;
+}
+
 export interface DownloadOptionsPanelProps {
 	idPrefix: string;
 	isOpen: boolean;
@@ -192,6 +198,8 @@ export interface DownloadOptionsPanelProps {
 	extensionPreview: string;
 	customFilename: string;
 	defaultThumbnailUrl?: string | null;
+	defaultMetadata?: DefaultMetadataSuggestion | null;
+	mediaDurationSeconds?: number | null;
 	options: DownloadOptionsFormState;
 	showMetadata?: boolean;
 	showEmbedThumbnail?: boolean;
@@ -211,6 +219,8 @@ export function DownloadOptionsPanel({
 	extensionPreview,
 	customFilename,
 	defaultThumbnailUrl,
+	defaultMetadata,
+	mediaDurationSeconds,
 	options,
 	showMetadata = true,
 	showEmbedThumbnail = false,
@@ -314,6 +324,22 @@ export function DownloadOptionsPanel({
 		setCoverImgFailed(false);
 	}, [activeCoverPreview]);
 
+	const canAutoFillMetadata = Boolean(
+		showMetadata &&
+			(defaultMetadata?.title?.trim() || defaultMetadata?.artist?.trim()),
+	);
+
+	const handleAutoFillMetadata = () => {
+		if (!defaultMetadata) return;
+		const suggestedTitle = defaultMetadata.title?.trim() ?? "";
+		const suggestedArtist = defaultMetadata.artist?.trim() ?? "";
+		onOptionsChange({
+			...options,
+			metaTitle: suggestedTitle || options.metaTitle,
+			metaArtist: suggestedArtist || options.metaArtist,
+		});
+	};
+
 	const resetButton =
 		activeCount > 0 && !disabled ? (
 			<button
@@ -326,6 +352,23 @@ export function DownloadOptionsPanel({
 				<span>Restablecer opciones</span>
 			</button>
 		) : null;
+
+	const metadataHeaderActions = (
+		<div className="flex items-center gap-1.5">
+			{canAutoFillMetadata && !disabled && (
+				<button
+					type="button"
+					tabIndex={tabIndex}
+					onClick={handleAutoFillMetadata}
+					className="inline-flex items-center gap-1 rounded-lg border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] font-semibold text-primary transition-colors hover:bg-primary/20"
+				>
+					<PencilSparkles className="h-3 w-3" />
+					<span>Rellenar del video</span>
+				</button>
+			)}
+			{resetButton}
+		</div>
+	);
 
 	const panelId = `${idPrefix}-options-panel`;
 
@@ -412,8 +455,12 @@ export function DownloadOptionsPanel({
 							<OptionSection
 								icon={<Tags className="h-3.5 w-3.5" />}
 								title="Metadatos"
-								description={!resetButton ? "Etiquetas del archivo" : undefined}
-								headerAction={resetButton}
+								description={
+									!resetButton && !canAutoFillMetadata
+										? "Etiquetas del archivo"
+										: undefined
+								}
+								headerAction={metadataHeaderActions}
 							>
 								{showEmbedThumbnail && (
 									<div className="space-y-1.5">
@@ -581,6 +628,22 @@ export function DownloadOptionsPanel({
 								title="Recorte de tiempo"
 								description="MM:SS o segundos"
 							>
+								{mediaDurationSeconds != null && mediaDurationSeconds > 1 && (
+									<TrimRangeSlider
+										durationSeconds={mediaDurationSeconds}
+										startTime={options.startTime}
+										endTime={options.endTime}
+										disabled={disabled}
+										tabIndex={tabIndex}
+										onChange={(nextStart, nextEnd) =>
+											onOptionsChange({
+												...options,
+												startTime: nextStart,
+												endTime: nextEnd,
+											})
+										}
+									/>
+								)}
 								<div className="grid grid-cols-2 gap-2.5">
 									<IconTextField
 										id={`${idPrefix}-start-time`}

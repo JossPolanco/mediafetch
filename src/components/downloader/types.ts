@@ -188,6 +188,17 @@ export function sanitizeLanguageInput(raw: string): string {
 	return raw.replace(/[^a-zA-Z-]/g, "").slice(0, 8);
 }
 
+export function formatSecondsToTimestamp(totalSeconds: number): string {
+	const safe = Math.max(0, Math.round(totalSeconds));
+	const hours = Math.floor(safe / 3600);
+	const minutes = Math.floor((safe % 3600) / 60);
+	const seconds = safe % 60;
+	if (hours > 0) {
+		return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+	}
+	return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
 export function parseTimestampToSeconds(raw: string): number | null {
 	const trimmed = raw.trim();
 	if (!trimmed) return null;
