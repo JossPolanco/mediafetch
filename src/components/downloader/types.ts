@@ -376,6 +376,8 @@ export interface DownloadState {
 	totalBytes: number | null;
 	filePath: string | null;
 	fileName: string | null;
+	contentUri?: string | null;
+	mimeType?: string | null;
 	error: string | null;
 }
 

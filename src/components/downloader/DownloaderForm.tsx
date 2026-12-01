@@ -13,6 +13,7 @@ import { FormatSelector } from "./FormatSelector";
 import { PlaylistPanel } from "./PlaylistPanel";
 import { useDownloader } from "./useDownloader";
 import { invoke } from "@tauri-apps/api/core";
+import { useLocation } from "react-router-dom";
 import { m } from "motion/react";
 
 const resolutionsCache = new Map<string, number[]>();
@@ -32,6 +33,7 @@ const KIND_LABELS = {
 } as const;
 
 export function DownloaderForm() {
+	const location = useLocation();
 	const [inputValue, setInputValue] = useState<string>("");
 	const [selectedSearchVideo, setSelectedSearchVideo] =
 		useState<YouTubeSearchItem | null>(null);
@@ -225,6 +227,18 @@ export function DownloaderForm() {
 		runQueuedYouTubeItem,
 		isBusy,
 	);
+
+	useEffect(() => {
+		const routeState = location.state as {
+			sharedUrl?: string;
+			sharedAt?: number;
+		} | null;
+		if (routeState?.sharedUrl) {
+			setInputValue(routeState.sharedUrl);
+			setSelectedSearchVideo(null);
+			setDismissedPlaylistId(null);
+		}
+	}, [location.state]);
 
 	useEffect(() => {
 		setThumbFailed(false);

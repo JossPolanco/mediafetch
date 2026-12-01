@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, Check, ClipboardPaste, Clock, Download, Globe, Link2, ListPlus, Loader2, User, X, } from "lucide-react";
+import { AlertTriangle, Check, ClipboardPaste, Clock, Download, Globe, Info, Link2, ListPlus, Loader2, Smartphone, User, X, } from "lucide-react";
 import { useWebDownloader, useWebMediaInfo, type WebMediaInfo } from "./useWebDownloader";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { parseWebUrl, SUPPORTED_PLATFORMS_LABEL } from "./webUtils";
 import {
 	buildDownloadOptionsPayload,
@@ -57,6 +58,7 @@ interface WebQueuePayload {
 }
 
 export function WebDownloaderForm() {
+	const location = useLocation();
 	const [url, setUrl] = useState<string>("");
 	const [format, setFormat] = useState<DownloadFormat>("1080");
 	const [customFilename, setCustomFilename] = useState<string>("");
@@ -170,6 +172,17 @@ export function WebDownloaderForm() {
 		showAudioLanguage: !isAndroid,
 		showRapidApiFlags: false,
 	};
+
+	useEffect(() => {
+		const routeState = location.state as {
+			sharedUrl?: string;
+			sharedAt?: number;
+		} | null;
+		if (routeState?.sharedUrl) {
+			setUrl(routeState.sharedUrl);
+			setDismissedPlaylistId(null);
+		}
+	}, [location.state]);
 
 	useEffect(() => {
 		setThumbFailed(false);
@@ -495,6 +508,50 @@ export function WebDownloaderForm() {
 									: () => setDismissedPlaylistId(playlistMeta.playlistId)
 							}
 						/>
+					</div>
+				)}
+
+				{/* Aviso claro de compatibilidad en Android */}
+				{isAndroid && (
+					<div
+						className={`mt-2.5 flex items-start gap-2 rounded-2xl border px-3 py-2.5 text-xs ${
+							parsedUrl.isValid &&
+							!parsedUrl.isSupportedPlatform &&
+							!hasActivePlaylist
+								? "border-warning/50 bg-warning/10 text-warning"
+								: "border-base-300/75 bg-base-100/60 text-base-content/70"
+						}`}
+					>
+						{parsedUrl.isValid &&
+						!parsedUrl.isSupportedPlatform &&
+						!hasActivePlaylist ? (
+							<>
+								<AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+								<div className="space-y-0.5">
+									<p className="font-semibold">
+										Sitio no compatible en la versión móvil
+									</p>
+									<p className="text-[11px] opacity-85">
+										En Android solo funcionan {SUPPORTED_PLATFORMS_LABEL} (vía
+										RapidAPI). Los demás sitios están disponibles en la versión
+										de PC.
+									</p>
+								</div>
+							</>
+						) : (
+							<>
+								<Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+								<div className="space-y-0.5">
+									<p className="inline-flex items-center gap-1 font-semibold text-base-content/85">
+										<span>Compatibilidad móvil (Android)</span>
+										<Info className="h-3 w-3 text-primary" />
+									</p>
+									<p className="text-[11px] text-base-content/60">
+										Plataformas soportadas: {SUPPORTED_PLATFORMS_LABEL}.
+									</p>
+								</div>
+							</>
+						)}
 					</div>
 				)}
 

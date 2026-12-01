@@ -1,4 +1,5 @@
-import { AlertCircle, Ban, Check, CheckCircle2, Copy, Download, FolderCheck, Loader2, Pause, Play, Trash2, X, } from "lucide-react";
+import { AlertCircle, Ban, Check, CheckCircle2, Copy, Download, ExternalLink, FolderCheck, Loader2, Pause, Play, Share2, Trash2, X, } from "lucide-react";
+import { openAndroidFile, shareAndroidFile } from "./androidBridge";
 import type { DownloadStage, DownloadState } from "./types";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, m } from "motion/react";
@@ -300,32 +301,63 @@ export function DownloadStatus({ state, onDismiss, onCancel, onPause, onResume, 
 					)}
 
 					{isCompleted && state.filePath && (
-						<div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-base-200/80 px-3 py-2 text-xs">
-							<div className="flex min-w-0 items-center gap-2">
-								<FolderCheck className="h-4 w-4 shrink-0 text-success" />
-								<span className="truncate font-mono text-[11px] text-base-content/70">
-									{state.filePath}
-								</span>
+						<div className="mt-2.5 space-y-2">
+							<div className="flex items-center justify-between gap-2 rounded-xl bg-base-200/80 px-3 py-2 text-xs">
+								<div className="flex min-w-0 items-center gap-2">
+									<FolderCheck className="h-4 w-4 shrink-0 text-success" />
+									<span className="truncate font-mono text-[11px] text-base-content/70">
+										{state.filePath}
+									</span>
+								</div>
+
+								<button
+									type="button"
+									onClick={handleCopyPath}
+									aria-label="Copiar ruta"
+									className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-base-content/70 transition-colors hover:bg-base-300/70 hover:text-base-content"
+								>
+									{copiedPath ? (
+										<>
+											<Check className="h-3.5 w-3.5 text-success" />
+											<span className="text-success">Copiado</span>
+										</>
+									) : (
+										<>
+											<Copy className="h-3.5 w-3.5" />
+											<span>Copiar</span>
+										</>
+									)}
+								</button>
 							</div>
 
-							<button
-								type="button"
-								onClick={handleCopyPath}
-								aria-label="Copiar ruta"
-								className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-base-content/70 transition-colors hover:bg-base-300/70 hover:text-base-content"
-							>
-								{copiedPath ? (
-									<>
-										<Check className="h-3.5 w-3.5 text-success" />
-										<span className="text-success">Copiado</span>
-									</>
-								) : (
-									<>
-										<Copy className="h-3.5 w-3.5" />
-										<span>Copiar</span>
-									</>
-								)}
-							</button>
+							{state.contentUri && (
+								<div className="grid grid-cols-2 gap-2">
+									<button
+										type="button"
+										onClick={() =>
+											openAndroidFile(state.contentUri!, state.mimeType)
+										}
+										className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-primary/35 bg-primary/12 px-3 text-xs font-semibold text-primary transition-colors hover:bg-primary/20"
+									>
+										<ExternalLink className="h-3.5 w-3.5" />
+										<span>Abrir archivo</span>
+									</button>
+									<button
+										type="button"
+										onClick={() =>
+											shareAndroidFile(
+												state.contentUri!,
+												state.mimeType,
+												state.fileName,
+											)
+										}
+										className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-base-300 bg-base-100/85 px-3 text-xs font-semibold text-base-content/85 transition-colors hover:border-primary/40 hover:text-primary"
+									>
+										<Share2 className="h-3.5 w-3.5" />
+										<span>Compartir</span>
+									</button>
+								</div>
+							)}
 						</div>
 					)}
 				</m.section>

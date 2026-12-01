@@ -5,32 +5,17 @@ import {
 	type DownloadProgressEvent,
 	type DownloadState,
 } from "./types";
+import {
+	getAndroidBridge,
+	stopAndroidForegroundNotification,
+	updateAndroidForegroundNotification,
+	type AndroidExportResult,
+} from "./androidBridge";
 import type { DownloadRunOutcome } from "./useDownloadQueue";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { isValidYouTubeUrl } from "./youtubeUtils";
-
-interface AndroidDownloadsBridge {
-	saveToPublicDownloads: (
-		sourcePath: string,
-		fileName: string,
-		mimeType: string,
-	) => string;
-}
-
-interface AndroidExportResult {
-	ok: boolean;
-	path?: string;
-	fileName?: string;
-	error?: string;
-}
-
-declare global {
-	interface Window {
-		AndroidDownloads?: AndroidDownloadsBridge;
-	}
-}
 
 const INITIAL_STATE: DownloadState = {
 	stage: "idle",
@@ -40,6 +25,8 @@ const INITIAL_STATE: DownloadState = {
 	totalBytes: null,
 	filePath: null,
 	fileName: null,
+	contentUri: null,
+	mimeType: null,
 	error: null,
 };
 
@@ -65,21 +52,55 @@ export interface UseDownloaderReturn {
 
 export function useDownloader(): UseDownloaderReturn {
 	const [state, setState] = useState<DownloadState>(INITIAL_STATE);
+	const lastNotifTsRef = useRef<number>(0);
 
 	useEffect(() => {
 		let isMounted = true;
 		let unlistenFn: (() => void) | null = null;
 		const hasAndroidBridge =
-			typeof window !== "undefined" &&
-			typeof window.AndroidDownloads?.saveToPublicDownloads === "function";
+			typeof getAndroidBridge()?.saveToPublicDownloads === "function";
 
 		listen<DownloadProgressEvent>(DOWNLOAD_PROGRESS_EVENT, (event) => {
 			if (!isMounted) return;
 			const payload = event.payload;
 
+			if (hasAndroidBridge) {
+				const now = Date.now();
+				if (
+					payload.stage === "starting" ||
+					payload.stage === "converting" ||
+					payload.stage === "downloading" ||
+					payload.stage === "paused"
+				) {
+					if (
+						now - lastNotifTsRef.current >= 450 ||
+						payload.stage === "starting" ||
+						payload.stage === "paused"
+					) {
+						const title =
+							payload.stage === "converting"
+								? "Convirtiendo en servidor..."
+								: payload.stage === "paused"
+									? "Descarga en pausa"
+									: "Descargando de YouTube";
+						updateAndroidForegroundNotification(
+							title,
+							payload.message,
+							payload.progress,
+						);
+						lastNotifTsRef.current = now;
+					}
+				}
+			}
+
 			// En Android, el archivo primero termina en la carpeta privada y luego se mueve
 			// a /Almacenamiento interno/Download/. Mantenemos estado "downloading" hasta moverlo.
 			if (hasAndroidBridge && payload.stage === "completed") {
+				updateAndroidForegroundNotification(
+					"Guardando en Descargas...",
+					payload.fileName ?? "Moviendo archivo",
+					99,
+				);
 				setState({
 					stage: "downloading",
 					message: "Guardando en Descargas...",
@@ -88,6 +109,8 @@ export function useDownloader(): UseDownloaderReturn {
 					totalBytes: payload.totalBytes,
 					filePath: null,
 					fileName: payload.fileName,
+					contentUri: null,
+					mimeType: null,
 					error: null,
 				});
 				return;
@@ -101,6 +124,8 @@ export function useDownloader(): UseDownloaderReturn {
 				totalBytes: payload.totalBytes,
 				filePath: payload.filePath,
 				fileName: payload.fileName,
+				contentUri: null,
+				mimeType: null,
 				error: payload.stage === "error" ? payload.message : null,
 			});
 		})
@@ -164,6 +189,12 @@ export function useDownloader(): UseDownloaderReturn {
 			});
 
 			try {
+				updateAndroidForegroundNotification(
+					"Iniciando descarga",
+					"Preparando solicitud...",
+					null,
+				);
+
 				const savedPath = await invoke<string>("start_download", {
 					url: trimmedUrl,
 					format,
@@ -173,16 +204,17 @@ export function useDownloader(): UseDownloaderReturn {
 
 				let finalPath = savedPath;
 				let finalName = extractBasename(savedPath);
+				let contentUri: string | null = null;
+				let resolvedMime: string | null =
+					format === "mp3" ? "audio/mpeg" : "video/mp4";
 
 				// En Android, mover a la carpeta pública /Almacenamiento interno/Download/ vía MediaStore
-				const androidBridge =
-					typeof window !== "undefined" ? window.AndroidDownloads : undefined;
+				const androidBridge = getAndroidBridge();
 				if (androidBridge?.saveToPublicDownloads) {
-					const mimeType = format === "mp3" ? "audio/mpeg" : "video/mp4";
 					const rawResult = androidBridge.saveToPublicDownloads(
 						savedPath,
 						finalName,
-						mimeType,
+						resolvedMime,
 					);
 					const parsed = JSON.parse(rawResult) as AndroidExportResult;
 					if (!parsed.ok || !parsed.path) {
@@ -192,6 +224,12 @@ export function useDownloader(): UseDownloaderReturn {
 					}
 					finalPath = parsed.path;
 					finalName = parsed.fileName ?? finalName;
+					contentUri = parsed.contentUri ?? null;
+					resolvedMime = parsed.mimeType ?? resolvedMime;
+					stopAndroidForegroundNotification(
+						"Descarga completada",
+						`Guardado en Descargas: ${finalName}`,
+					);
 				}
 
 				setState((prev) => ({
@@ -200,11 +238,14 @@ export function useDownloader(): UseDownloaderReturn {
 					progress: 100,
 					filePath: finalPath,
 					fileName: finalName,
+					contentUri,
+					mimeType: resolvedMime,
 					message: `Guardado en Descargas: ${finalName}`,
 					error: null,
 				}));
 				return { status: "completed" };
 			} catch (err: unknown) {
+				stopAndroidForegroundNotification();
 				const errorMessage =
 					typeof err === "string"
 						? err
