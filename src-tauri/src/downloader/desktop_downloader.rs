@@ -77,6 +77,106 @@ struct YtDlpProgressUpdate {
     eta: Option<String>,
 }
 
+/// HOLDS LIVE PROGRESS VALUES REPORTED BY FFMPEG WHEN TRIMMING OR DOWNLOADING STREAMS.
+#[derive(Debug, Default)]
+struct FfmpegProgressState {
+    out_time_secs: Option<f64>,
+    total_size_bytes: Option<u64>,
+    speed: Option<String>,
+}
+
+/// CALCULATES THE EXPECTED CLIP LENGTH IN SECONDS FROM VIDEO METADATA AND OPTIONAL TRIM TIMES.
+fn compute_target_duration_secs(
+    metadata_duration: Option<u64>,
+    start_secs: Option<f64>,
+    end_secs: Option<f64>,
+) -> Option<f64> {
+    let total = metadata_duration.map(|d| d as f64);
+    let duration = match (start_secs, end_secs, total) {
+        (Some(s), Some(e), _) => Some(e - s),
+        (Some(s), None, Some(t)) => Some(t - s),
+        (None, Some(e), _) => Some(e),
+        (None, None, Some(t)) => Some(t),
+        _ => None,
+    };
+    duration.filter(|&d| d.is_finite() && d > 0.0)
+}
+
+/// FORMATS A NUMBER OF SECONDS INTO MM:SS OR HH:MM:SS FOR PROGRESS LABELS.
+fn format_progress_time(secs: f64) -> String {
+    let total = secs.max(0.0).round() as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// RETURNS TRUE WHEN AN STDERR LINE IS A MACHINE-READABLE FFMPEG PROGRESS LINE.
+fn is_ffmpeg_progress_line(line: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "frame=",
+        "fps=",
+        "stream_",
+        "bitrate=",
+        "total_size=",
+        "out_time_us=",
+        "out_time_ms=",
+        "out_time=",
+        "dup_frames=",
+        "drop_frames=",
+        "speed=",
+        "progress=",
+    ];
+    PREFIXES.iter().any(|prefix| line.starts_with(prefix))
+}
+
+impl FfmpegProgressState {
+    /// UPDATES THE STATE FROM ONE FFMPEG -PROGRESS LINE AND RETURNS TRUE WHEN A BLOCK COMPLETES.
+    fn feed_line(&mut self, line: &str) -> bool {
+        let Some((key, raw_val)) = line.split_once('=') else {
+            return false;
+        };
+        let val = raw_val.trim();
+
+        match key.trim() {
+            "out_time_us" => {
+                if let Ok(us) = val.parse::<i64>() {
+                    if us >= 0 {
+                        self.out_time_secs = Some(us as f64 / 1_000_000.0);
+                    }
+                }
+                false
+            }
+            "out_time" => {
+                if self.out_time_secs.is_none() {
+                    if let Ok(secs) = crate::downloader::models::parse_timestamp_to_seconds(val) {
+                        self.out_time_secs = Some(secs);
+                    }
+                }
+                false
+            }
+            "total_size" => {
+                if let Ok(bytes) = val.parse::<u64>() {
+                    self.total_size_bytes = Some(bytes);
+                }
+                false
+            }
+            "speed" => {
+                if !val.is_empty() && !val.eq_ignore_ascii_case("n/a") {
+                    self.speed = Some(val.to_string());
+                }
+                false
+            }
+            "progress" => val == "continue" || val == "end",
+            _ => false,
+        }
+    }
+}
+
 /// FINDS THE FFMPEG PROGRAM NEXT TO THIS APP SO YT-DLP CAN MERGE VIDEO AND AUDIO.
 fn resolve_ffmpeg_location() -> Option<PathBuf> {
     let exe_path = std::env::current_exe().ok()?;
@@ -151,6 +251,8 @@ fn build_ytdlp_download_args(
         "--newline".to_string(),
         "--progress".to_string(),
         "--no-simulate".to_string(),
+        "--downloader-args".to_string(),
+        "ffmpeg_i:-progress pipe:2 -stats_period 0.4".to_string(),
         "--print".to_string(),
         format!("after_move:{FINAL_PATH_MARKER}%(filepath)s"),
     ];
@@ -630,6 +732,11 @@ pub async fn download_with_ytdlp(
         .unwrap_or_else(|| safe_base_name.clone());
     let output_template = download_dir.join(format!("{unique_stem}.%(ext)s"));
 
+    let (trim_start_secs, trim_end_secs) = validate_trim_range(req.start_time, req.end_time)?;
+    let is_trimming = trim_start_secs.is_some() || trim_end_secs.is_some();
+    let target_duration_secs =
+        compute_target_duration_secs(metadata.duration_seconds, trim_start_secs, trim_end_secs);
+
     let ffmpeg_location = resolve_ffmpeg_location();
     let args = build_ytdlp_download_args(
         req.url,
@@ -654,17 +761,23 @@ pub async fn download_with_ytdlp(
         .map_err(|e| format!("No se pudo iniciar el proceso yt-dlp: {e}"))?;
     let mut child_handle = Some(child);
 
+    let initial_message = if is_trimming {
+        format!("Preparando recorte de '{}'...", metadata.title)
+    } else {
+        format!("Descargando '{}'...", metadata.title)
+    };
     let _ = app.emit(
         DOWNLOAD_PROGRESS_EVENT,
         DownloadProgressEvent::downloading(
-            format!("Descargando '{}'...", metadata.title),
-            Some(0.0),
+            initial_message,
+            if is_trimming { None } else { Some(0.0) },
             0,
             None,
         ),
     );
 
     let mut stderr_lines: Vec<String> = Vec::new();
+    let mut ffmpeg_progress = FfmpegProgressState::default();
     let mut reported_final_path: Option<String> = None;
     let mut exit_code: Option<i32> = None;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
@@ -743,9 +856,61 @@ pub async fn download_with_ytdlp(
                 let text = String::from_utf8_lossy(&bytes);
                 for line in text.lines() {
                     let trimmed = line.trim();
-                    if !trimmed.is_empty() {
-                        stderr_lines.push(trimmed.to_string());
+                    if trimmed.is_empty() {
+                        continue;
                     }
+
+                    if is_ffmpeg_progress_line(trimmed) {
+                        if ffmpeg_progress.feed_line(trimmed) {
+                            if let Some(elapsed_secs) = ffmpeg_progress.out_time_secs {
+                                let pct = target_duration_secs.map(|total| {
+                                    ((elapsed_secs / total) * 100.0).clamp(0.0, 99.5)
+                                });
+                                let should_emit = last_emit.elapsed() >= Duration::from_millis(250)
+                                    || pct.is_some_and(|p| (p - last_percent).abs() >= 0.5);
+
+                                if should_emit {
+                                    let action_label = if is_trimming {
+                                        "Recortando y descargando"
+                                    } else {
+                                        "Descargando"
+                                    };
+                                    let time_label = match target_duration_secs {
+                                        Some(total) => format!(
+                                            "{} / {}",
+                                            format_progress_time(elapsed_secs),
+                                            format_progress_time(total)
+                                        ),
+                                        None => format_progress_time(elapsed_secs),
+                                    };
+                                    let message = match &ffmpeg_progress.speed {
+                                        Some(speed) => {
+                                            format!("{action_label} ({time_label} · {speed})")
+                                        }
+                                        None => format!("{action_label} ({time_label})"),
+                                    };
+
+                                    let _ = app.emit(
+                                        DOWNLOAD_PROGRESS_EVENT,
+                                        DownloadProgressEvent::downloading(
+                                            message,
+                                            pct,
+                                            ffmpeg_progress.total_size_bytes.unwrap_or(0),
+                                            None,
+                                        ),
+                                    );
+                                    last_emit = Instant::now();
+                                    if let Some(p) = pct {
+                                        last_percent = p;
+                                    }
+                                }
+                            }
+                            ffmpeg_progress = FfmpegProgressState::default();
+                        }
+                        continue;
+                    }
+
+                    stderr_lines.push(trimmed.to_string());
                 }
             }
             CommandEvent::Error(err) => {
@@ -891,5 +1056,23 @@ mod tests {
 
         let inverted = build_download_section_arg(Some("2:00"), Some("1:00")).unwrap_err();
         assert!(inverted.contains("debe ser mayor"));
+    }
+
+    #[test]
+    fn parses_ffmpeg_progress_block_for_trimmed_downloads() {
+        let mut state = FfmpegProgressState::default();
+        assert!(!state.feed_line("total_size=2048000"));
+        assert!(!state.feed_line("out_time_us=15000000"));
+        assert!(!state.feed_line("speed=2.50x"));
+        assert!(state.feed_line("progress=continue"));
+
+        assert_eq!(state.total_size_bytes, Some(2_048_000));
+        assert_eq!(state.out_time_secs, Some(15.0));
+        assert_eq!(state.speed.as_deref(), Some("2.50x"));
+
+        let target = compute_target_duration_secs(Some(300), Some(60.0), Some(120.0));
+        assert_eq!(target, Some(60.0));
+        let pct = (state.out_time_secs.unwrap() / target.unwrap()) * 100.0;
+        assert!((pct - 25.0).abs() < f64::EPSILON);
     }
 }
