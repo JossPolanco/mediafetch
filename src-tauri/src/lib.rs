@@ -46,20 +46,21 @@ pub fn run() {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .manage(downloader::control::DownloadControl::default())
+        .manage(downloader::settings::AppSettingsState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_dialog::init());
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            use tauri::Manager;
+            // LOAD SAVED PREFERENCES AND MANUAL API KEYS FROM SETTINGS.JSON
+            let settings_state = app.state::<downloader::settings::AppSettingsState>();
+            settings_state.load_from_app(app.handle());
 
-    #[cfg(desktop)]
-    {
-        builder = builder
-            .plugin(tauri_plugin_shell::init())
-            .plugin(tauri_plugin_notification::init())
-            .setup(|app| {
+            #[cfg(desktop)]
+            {
                 use tauri::menu::{Menu, MenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-                use tauri::Manager;
 
                 // CREATE SYSTEM TRAY ICON WITH SHOW/QUIT MENU (DOES NOT AUTO-MINIMIZE THE WINDOW)
                 let show_item =
@@ -105,8 +106,16 @@ pub fn run() {
                 }
 
                 let _ = tray_builder.build(app)?;
-                Ok(())
-            });
+            }
+
+            Ok(())
+        });
+
+    #[cfg(desktop)]
+    {
+        builder = builder
+            .plugin(tauri_plugin_shell::init())
+            .plugin(tauri_plugin_notification::init());
     }
 
     #[cfg(mobile)]
@@ -118,6 +127,8 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             get_system_metrics,
+            downloader::commands::get_app_settings,
+            downloader::commands::save_app_settings,
             downloader::commands::get_video_info,
             downloader::commands::get_available_resolutions,
             downloader::commands::get_playlist_info,

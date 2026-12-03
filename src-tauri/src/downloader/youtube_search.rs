@@ -5,7 +5,6 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::Client;
 use serde_json::Value;
 
-use crate::downloader::api::load_api_key;
 use crate::downloader::models::{PlaylistEntry, PlaylistInfo, YouTubeSearchItem};
 use crate::downloader::web_api::WEB_RAPID_API_HOST;
 
@@ -319,14 +318,14 @@ fn parse_rapidapi_search_items(root: &Value, limit: usize) -> Vec<YouTubeSearchI
 
 async fn search_youtube_rapidapi_fallback(
     client: &Client,
+    api_key: &str,
     query: &str,
     limit: usize,
 ) -> Result<Vec<YouTubeSearchItem>, String> {
-    let api_key = load_api_key()?;
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-rapidapi-key",
-        HeaderValue::from_str(&api_key)
+        HeaderValue::from_str(api_key)
             .map_err(|e| format!("API Key inválida para búsqueda: {e}"))?,
     );
     headers.insert(
@@ -366,7 +365,11 @@ async fn search_youtube_rapidapi_fallback(
 
 /// SEARCHES YOUTUBE AND RETURNS AT MOST 5 RESULTS.
 /// TRIES FREE DIRECT YOUTUBE SEARCH FIRST AND USES RAPIDAPI /YOUTUBE/SEARCH AS A BACKUP.
-pub async fn search_youtube(query: &str, limit: Option<usize>) -> Result<Vec<YouTubeSearchItem>, String> {
+pub async fn search_youtube(
+    query: &str,
+    limit: Option<usize>,
+    rapidapi_web_key: Option<&str>,
+) -> Result<Vec<YouTubeSearchItem>, String> {
     let trimmed = query.trim();
     if trimmed.chars().count() < 2 {
         return Ok(Vec::new());
@@ -383,11 +386,13 @@ pub async fn search_youtube(query: &str, limit: Option<usize>) -> Result<Vec<You
     match search_youtube_direct(&client, trimmed, capped_limit).await {
         Ok(items) if !items.is_empty() => Ok(items),
         direct_res => {
-            if let Ok(fallback_items) =
-                search_youtube_rapidapi_fallback(&client, trimmed, capped_limit).await
-            {
-                if !fallback_items.is_empty() {
-                    return Ok(fallback_items);
+            if let Some(api_key) = rapidapi_web_key {
+                if let Ok(fallback_items) =
+                    search_youtube_rapidapi_fallback(&client, api_key, trimmed, capped_limit).await
+                {
+                    if !fallback_items.is_empty() {
+                        return Ok(fallback_items);
+                    }
                 }
             }
             direct_res

@@ -7,6 +7,7 @@ pub mod filesystem;
 pub mod metadata_tags;
 pub mod models;
 pub mod mp4_fix;
+pub mod settings;
 pub mod web_api;
 pub mod youtube_search;
 

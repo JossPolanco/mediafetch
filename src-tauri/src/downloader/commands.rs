@@ -1,8 +1,7 @@
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::downloader::api::{
-    build_http_client, fetch_video_metadata, initiate_conversion, load_api_key,
-    poll_conversion_progress,
+    build_http_client, fetch_video_metadata, initiate_conversion, poll_conversion_progress,
 };
 use crate::downloader::control::{DownloadControl, DOWNLOAD_CANCELLED_ERR};
 #[cfg(desktop)]
@@ -18,8 +17,29 @@ use crate::downloader::models::{
     DownloadOptions, DownloadProgressEvent, PlaylistInfo, VideoMetadata, YouTubeSearchItem,
     DOWNLOAD_PROGRESS_EVENT,
 };
+use crate::downloader::settings::{
+    resolve_web_api_key, resolve_youtube_api_key, AppSettingsState, AppSettingsView,
+    SaveSettingsPayload,
+};
 use crate::downloader::web_api::{fetch_web_media, WebMediaInfo};
 use crate::downloader::youtube_search::{fetch_youtube_playlist_direct, search_youtube};
+
+/// RETURNS CURRENT APP SETTINGS AND WHETHER BUNDLED RAPIDAPI KEYS ARE ACTIVE.
+#[tauri::command]
+pub fn get_app_settings(settings: State<'_, AppSettingsState>) -> AppSettingsView {
+    settings.build_view()
+}
+
+/// SAVES USER PREFERENCES AND MANUAL RAPIDAPI KEYS TO SETTINGS.JSON.
+#[tauri::command]
+pub fn save_app_settings(
+    app: AppHandle,
+    settings: State<'_, AppSettingsState>,
+    payload: SaveSettingsPayload,
+) -> Result<AppSettingsView, String> {
+    settings.save_to_app(&app, payload)?;
+    Ok(settings.build_view())
+}
 
 #[tauri::command]
 pub fn cancel_download(control: State<'_, DownloadControl>) {
@@ -89,14 +109,20 @@ fn compose_desktop_fallback_error(url: &str, ytdlp_err: &str, rapidapi_err: &str
 
 #[tauri::command]
 pub async fn search_youtube_videos(
+    settings: State<'_, AppSettingsState>,
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<YouTubeSearchItem>, String> {
-    search_youtube(&query, limit).await
+    let web_key = resolve_web_api_key(&settings).ok();
+    search_youtube(&query, limit, web_key.as_deref()).await
 }
 
 #[tauri::command]
-pub async fn get_web_media_info(app: AppHandle, url: String) -> Result<WebMediaInfo, String> {
+pub async fn get_web_media_info(
+    app: AppHandle,
+    settings: State<'_, AppSettingsState>,
+    url: String,
+) -> Result<WebMediaInfo, String> {
     let clean_url = url.trim();
     if clean_url.is_empty()
         || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://"))
@@ -133,7 +159,7 @@ pub async fn get_web_media_info(app: AppHandle, url: String) -> Result<WebMediaI
                     "[desktop-downloader] yt-dlp falló al obtener metadatos ({clean_url}): {ytdlp_err}. Intentando respaldo RapidAPI..."
                 );
                 let rapid_res = async {
-                    let api_key = load_api_key()?;
+                    let api_key = resolve_web_api_key(&settings)?;
                     let client = build_http_client()?;
                     fetch_web_media(&client, &api_key, clean_url).await
                 }
@@ -154,7 +180,7 @@ pub async fn get_web_media_info(app: AppHandle, url: String) -> Result<WebMediaI
     #[cfg(mobile)]
     {
         let _ = app;
-        let api_key = load_api_key()?;
+        let api_key = resolve_web_api_key(&settings)?;
         let client = build_http_client()?;
         fetch_web_media(&client, &api_key, clean_url).await
     }
@@ -229,6 +255,7 @@ async fn apply_local_mp3_metadata_if_needed(
 async fn download_web_via_rapidapi(
     app: &AppHandle,
     control: &DownloadControl,
+    settings: &AppSettingsState,
     clean_url: &str,
     direct_url: Option<&str>,
     suggested_title: Option<&str>,
@@ -256,7 +283,7 @@ async fn download_web_via_rapidapi(
                 .unwrap_or_else(|| "mp4".to_string()),
         ),
         None => {
-            let api_key = load_api_key()?;
+            let api_key = resolve_web_api_key(settings)?;
             let info = fetch_web_media(&client, &api_key, clean_url).await?;
             (info.download_url, Some(info.title), info.extension)
         }
@@ -325,6 +352,7 @@ async fn download_web_via_rapidapi(
 pub async fn start_web_download(
     app: AppHandle,
     control: State<'_, DownloadControl>,
+    settings: State<'_, AppSettingsState>,
     url: String,
     direct_url: Option<String>,
     suggested_title: Option<String>,
@@ -395,6 +423,7 @@ pub async fn start_web_download(
                 match download_web_via_rapidapi(
                     &app,
                     &control,
+                    &settings,
                     &clean_url,
                     direct_url.as_deref(),
                     suggested_title.as_deref(),
@@ -424,6 +453,7 @@ pub async fn start_web_download(
         match download_web_via_rapidapi(
             &app,
             &control,
+            &settings,
             &clean_url,
             direct_url.as_deref(),
             suggested_title.as_deref(),
@@ -534,6 +564,7 @@ fn emit_and_fail(app: &AppHandle, err: String) -> String {
 async fn download_youtube_via_rapidapi(
     app: &AppHandle,
     control: &DownloadControl,
+    settings: &AppSettingsState,
     clean_url: &str,
     clean_format: &str,
     custom_filename: Option<&str>,
@@ -544,7 +575,7 @@ async fn download_youtube_via_rapidapi(
         DownloadProgressEvent::starting("Iniciando solicitud con RapidAPI..."),
     );
 
-    let api_key = load_api_key()?;
+    let api_key = resolve_youtube_api_key(settings)?;
     let client = build_http_client()?;
 
     // STEP 1: ASK RAPIDAPI TO START CONVERTING THE VIDEO
@@ -634,6 +665,7 @@ async fn download_youtube_via_rapidapi(
 pub async fn start_download(
     app: AppHandle,
     control: State<'_, DownloadControl>,
+    settings: State<'_, AppSettingsState>,
     url: String,
     format: String,
     custom_filename: Option<String>,
@@ -698,6 +730,7 @@ pub async fn start_download(
                     download_youtube_via_rapidapi(
                         &app,
                         &control,
+                        &settings,
                         &clean_url,
                         rapid_format,
                         custom_filename.as_deref(),
@@ -708,6 +741,7 @@ pub async fn start_download(
                     download_web_via_rapidapi(
                         &app,
                         &control,
+                        &settings,
                         &clean_url,
                         None,
                         None,
@@ -751,6 +785,7 @@ pub async fn start_download(
         match download_youtube_via_rapidapi(
             &app,
             &control,
+            &settings,
             &clean_url,
             clean_format,
             custom_filename.as_deref(),

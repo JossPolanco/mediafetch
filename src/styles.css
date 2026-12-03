@@ -107,3 +107,42 @@ input,
 label {
   -webkit-tap-highlight-color: transparent;
 }
+
+/* Override DaisyUI's :root scrollbar-color so Chromium/WebView2 does not disable ::-webkit-scrollbar */
+:root,
+html {
+  scrollbar-color: auto;
+  scrollbar-width: auto;
+}
+
+/* Thin primary-colored scrollbar across app and nested scroll areas */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: color-mix(in oklch, var(--color-primary) 85%, transparent);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--color-primary);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  :root,
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-primary) transparent;
+  }
+}

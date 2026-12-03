@@ -1,9 +1,9 @@
 import { useLocation, useNavigate } from "react-router-dom";
-import { Globe, Play } from "lucide-react";
+import { Globe, Play, Settings } from "lucide-react";
 import type { ReactNode } from "react";
 import { m } from "motion/react";
 
-export type DockSection = "youtube" | "web";
+export type DockSection = "youtube" | "web" | "settings";
 
 interface DockItem {
     id: DockSection;
@@ -25,6 +25,12 @@ const DOCK_ITEMS: readonly DockItem[] = [
         path: "/web",
         icon: Globe,
     },
+    {
+        id: "settings",
+        label: "Ajustes",
+        path: "/settings",
+        icon: Settings,
+    },
 ];
 
 export interface DockbarProps {
@@ -35,9 +41,11 @@ export function Dockbar({ children }: DockbarProps) {
     const navigate = useNavigate();
     const { pathname } = useLocation();
 
-    const activeSection: DockSection = pathname.startsWith("/web")
-        ? "web"
-        : "youtube";
+    const activeSection: DockSection = pathname.startsWith("/settings")
+        ? "settings"
+        : pathname.startsWith("/web")
+            ? "web"
+            : "youtube";
 
     const handleNavigate = (path: string) => {
         if (pathname !== path) {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 export type AppTheme = "aurora" | "dark";
 
@@ -39,6 +40,9 @@ export function useTheme() {
 		} catch {
 			// Ignore storage write errors
 		}
+		void invoke("save_app_settings", { payload: { theme } }).catch(() => {
+			// Ignore when running outside Tauri runtime (plain Vite browser preview)
+		});
 	}, [theme]);
 
 	const toggleTheme = useCallback(() => {

@@ -180,6 +180,7 @@ fn load_dotenv_file() {
 
 /// READS THE RAPIDAPI KEY FROM ENVIRONMENT VARIABLES OR THE .ENV FILE.
 /// IF IT IS NOT AVAILABLE AT RUNTIME (FOR EXAMPLE ON ANDROID), IT USES THE KEY SAVED DURING BUILD.
+#[allow(dead_code)]
 pub fn load_api_key() -> Result<String, String> {
     load_dotenv_file();
 
