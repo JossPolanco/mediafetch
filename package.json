@@ -16,6 +16,8 @@
     "@tauri-apps/plugin-fs": "^2.7.1",
     "@tauri-apps/plugin-http": "^2.9.0",
     "@tauri-apps/plugin-opener": "^2",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "daisyui": "^5.7.50",
     "lucide-react": "^1.66.0",
     "motion": "^14.9.0",

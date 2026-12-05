@@ -1,8 +1,15 @@
-import { AlertCircle, Check, Clock, Eye, EyeOff, History, KeyRound, Loader2, Lock, Palette, Save, ShieldCheck, Trash2, } from "lucide-react";
+import { AlertCircle, Check, Clock, Download, Eye, EyeOff, History, KeyRound, Loader2, Lock, Palette, RefreshCw, Save, ShieldCheck, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { ThemeToggle } from "../../components/theme";
 import { invoke } from "@tauri-apps/api/core";
 import { m } from "motion/react";
+import {
+	checkForAppUpdate,
+	getCurrentAppVersion,
+	installAppUpdate,
+	isDesktopUpdaterSupported,
+	type Update,
+} from "../../utils/updater";
 
 interface AppSettingsView {
 	theme: string;
@@ -25,6 +32,18 @@ export function SettingsPage() {
 		"idle",
 	);
 	const [errorMessage, setErrorMessage] = useState<string | null>(null);
+	const [appVersion, setAppVersion] = useState<string | null>(null);
+	const [updateStatus, setUpdateStatus] = useState<
+		"idle" | "checking" | "available" | "up_to_date" | "installing" | "error"
+	>("idle");
+	const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+	const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+	const [updateError, setUpdateError] = useState<string | null>(null);
+	const isDesktop = isDesktopUpdaterSupported();
+
+	useEffect(() => {
+		getCurrentAppVersion().then((v) => setAppVersion(v));
+	}, []);
 
 	useEffect(() => {
 		let mounted = true;
@@ -116,6 +135,52 @@ export function SettingsPage() {
 
 	const bothBundled = hasBundledYoutube && hasBundledWeb;
 	const hasAnyManualKey = youtubeKey.trim().length > 0 || webKey.trim().length > 0;
+
+	async function handleCheckUpdates() {
+		if (!isDesktop || updateStatus === "checking" || updateStatus === "installing") {
+			return;
+		}
+		setUpdateStatus("checking");
+		setUpdateError(null);
+		try {
+			const found = await checkForAppUpdate();
+			if (found) {
+				setAvailableUpdate(found);
+				setUpdateStatus("available");
+			} else {
+				setAvailableUpdate(null);
+				setUpdateStatus("up_to_date");
+			}
+		} catch (err: unknown) {
+			setUpdateError(
+				typeof err === "string"
+					? err
+					: err instanceof Error
+						? err.message
+						: "No se pudo comprobar si hay actualizaciones.",
+			);
+			setUpdateStatus("error");
+		}
+	}
+
+	async function handleInstallUpdate() {
+		if (!availableUpdate || updateStatus === "installing") return;
+		setUpdateStatus("installing");
+		setUpdateProgress(0);
+		setUpdateError(null);
+		try {
+			await installAppUpdate(availableUpdate, setUpdateProgress);
+		} catch (err: unknown) {
+			setUpdateError(
+				typeof err === "string"
+					? err
+					: err instanceof Error
+						? err.message
+						: "No se pudo instalar la actualización.",
+			);
+			setUpdateStatus("error");
+		}
+	}
 
 	return (
 		<m.div
@@ -366,7 +431,105 @@ export function SettingsPage() {
 				)}
 			</section>
 
-			{/* 3. Tarjeta futura: Historial de descargas */}
+			{/* 3. Tarjeta de Actualizaciones (PC auto-updater) */}
+			<section className="surface-card space-y-3.5 rounded-3xl p-4 sm:p-5">
+				<div className="flex flex-wrap items-center justify-between gap-3">
+					<div className="flex min-w-0 items-center gap-3">
+						<span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-primary/12 text-primary">
+							<RefreshCw className="h-5 w-5" />
+						</span>
+						<div className="min-w-0">
+							<div className="flex items-center gap-2">
+								<h2 className="text-sm font-bold text-base-content sm:text-[15px]">
+									Actualizaciones
+								</h2>
+								{appVersion && (
+									<span className="rounded-lg bg-base-300/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-base-content/70">
+										v{appVersion}
+									</span>
+								)}
+							</div>
+							<p className="text-xs text-base-content/55">
+								{isDesktop
+									? "Busca e instala nuevas versiones automáticamente desde GitHub"
+									: "En Android las actualizaciones se instalan descargando el nuevo APK"}
+							</p>
+						</div>
+					</div>
+
+					{isDesktop && (
+						<button
+							type="button"
+							onClick={
+								updateStatus === "available"
+									? handleInstallUpdate
+									: handleCheckUpdates
+							}
+							disabled={
+								updateStatus === "checking" || updateStatus === "installing"
+							}
+							className="inline-flex h-10 shrink-0 items-center gap-2 rounded-2xl bg-primary px-4 text-xs font-bold text-primary-content shadow-sm transition-all hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60"
+						>
+							{updateStatus === "checking" ? (
+								<>
+									<Loader2 className="h-4 w-4 animate-spin" />
+									<span>Buscando...</span>
+								</>
+							) : updateStatus === "installing" ? (
+								<>
+									<Loader2 className="h-4 w-4 animate-spin" />
+									<span>
+										Instalando{updateProgress !== null ? ` ${updateProgress}%` : "..."}
+									</span>
+								</>
+							) : updateStatus === "available" && availableUpdate ? (
+								<>
+									<Download className="h-4 w-4" />
+									<span>Instalar v{availableUpdate.version}</span>
+								</>
+							) : (
+								<>
+									<RefreshCw className="h-4 w-4" />
+									<span>Buscar actualizaciones</span>
+								</>
+							)}
+						</button>
+					)}
+				</div>
+
+				{updateStatus === "up_to_date" && (
+					<div className="flex items-center gap-2 rounded-2xl border border-success/35 bg-success/10 px-3.5 py-2 text-xs text-success">
+						<Check className="h-4 w-4 shrink-0" />
+						<span>Ya tienes la última versión instalada.</span>
+					</div>
+				)}
+
+				{updateStatus === "available" && availableUpdate && (
+					<div className="flex items-center gap-2 rounded-2xl border border-primary/35 bg-primary/10 px-3.5 py-2 text-xs text-primary">
+						<Download className="h-4 w-4 shrink-0" />
+						<span>
+							Nueva versión disponible: <strong>v{availableUpdate.version}</strong>
+						</span>
+					</div>
+				)}
+
+				{updateStatus === "installing" && (
+					<progress
+						className="progress progress-primary h-1.5 w-full"
+						value={updateProgress ?? undefined}
+						max={100}
+					/>
+				)}
+
+				{updateStatus === "error" && updateError && (
+					<div className="flex items-start gap-2 rounded-2xl border border-error/35 bg-error/10 px-3.5 py-2 text-xs text-error">
+						<AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+						<span className="wrap-break-words">{updateError}</span>
+					</div>
+				)}
+			</section>
+
+			{/* 4. Tarjeta futura: Historial de descargas */}
 			<section className="surface-card rounded-3xl p-4 opacity-80 sm:p-5">
 				<div className="flex items-center justify-between gap-3">
 					<div className="flex min-w-0 items-center gap-3">
