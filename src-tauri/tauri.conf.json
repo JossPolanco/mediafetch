@@ -38,7 +38,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENFMTE3OEQxRDU5MzZFNDEKUldSQmJwUFYwWGdSem5DcFF4RGdIVUt1OFhkSUd1N2JjOVcvUGl5SW00Z0tVRlN3MCtxYmg2OUIK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFDNjExNDc1NTQwMTUyQTkKUldTcFVnRlVkUlJoSEZ1bFRNbXVoZ041Tm9kVDVEWlpqS3UxYnltc0NwK0thZFNKcThBY0ZHa3EK",
       "endpoints": [
         "https://github.com/JossPolanco/mediafetch/releases/latest/download/latest.json"
       ]
